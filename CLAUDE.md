@@ -5,7 +5,7 @@ A Python script that fetches Google Calendar agenda via `gcalcli` and formats it
 ## Architecture
 
 - **Script**: `calendar_agenda.py` -- a single-file Python script using only stdlib (no dependencies beyond `gcalcli` on PATH).
-- **Invoked via**: `/usr/bin/python3 /path/to/calendar-agenda-waybar/calendar_agenda.py --json next`
+- **Invoked via**: waybar runs the script directly via its shebang (`#!/usr/bin/env -S uv run --script`). The waybar exec is `/path/to/calendar-agenda-waybar/calendar_agenda.py status --json --name Alice`. Waybar inherits the Hyprland session environment via uwsm/systemd-run scope, so `uv` is resolvable. `uv` is mise-managed here — the binary is at `~/.local/share/mise/shims/uv` and there is no `~/.local/bin/uv`, so it is that shim directory that has to be on the PATH waybar sees. See the *uv and Waybar's PATH* section in `README.md`.
 - **Data source**: `gcalcli agenda --tsv --nodeclined --military "now" "end of day" --details all`
 - **Waybar config**: `~/.config/waybar/config.jsonc` -- module `custom/agenda`
 - **Waybar styles**: `~/.config/waybar/style.css` -- selectors under `#custom-agenda`
@@ -52,7 +52,7 @@ text = f"{html_escape(title)} <span foreground='#888888'>[in 10m]</span>"
 - **No literal newlines in JSON string values.** Waybar's JSONC parser silently rejects modules with line breaks inside string fields. The entire module disappears with no error.
 - **Invalid `return-type` values are silent.** Only `"json"` is valid. Anything else (e.g., `"pango"`) causes the module to silently not load.
 - **Non-zero exit codes hide the module.** If the script exits non-zero, waybar hides the module entirely with no error message.
-- **Waybar does not inherit the user's shell profile.** Commands run via `sh -c` with a minimal environment. Use absolute paths for binaries (e.g., `/usr/bin/python3`, not `python3`). `gcalcli` happens to be in `/usr/bin/` so it works, but `uv` at `~/.local/bin/uv` would not be found.
+- **Waybar environment**: Waybar runs inside a systemd scope started by the uwsm app daemon. It inherits the Hyprland session environment (including `~/.local/bin`), not the minimal `systemctl --user show-environment` defaults. Do not rely on `systemctl --user show-environment` to reflect what waybar actually sees — check `/proc/$(pgrep -x waybar)/environ` instead.
 - **ALWAYS restart waybar after config changes**: `omarchy-restart-waybar`. This is required after ANY edit to `~/.config/waybar/config.jsonc` for changes to take effect. CSS changes reload automatically (`reload_style_on_change: true`) but config changes do not.
 - **Waybar logs** are not in `journalctl --user -u waybar` (it's started by Hyprland, not systemd). Use `journalctl --user -b | grep waybar` instead, or run `waybar` directly in a terminal to see stderr.
 
