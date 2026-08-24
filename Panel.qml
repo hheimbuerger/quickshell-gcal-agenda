@@ -1,0 +1,482 @@
+import QtQuick
+import Quickshell
+import Quickshell.Io
+import qs.Commons
+import qs.Ui
+
+// Data owner and day-agenda popup for the calendar agenda widget. BarWidget.qml
+// (the bar label) reads its display data off this loaded panel, the same
+// split clock/weather use between their BarWidget.qml shell and Panel.qml.
+Panel {
+  id: root
+  moduleName: "de.heimbuerger.agenda"
+  ipcTarget: "de.heimbuerger.agenda"
+  manageIpc: false
+
+  property var anchorItem: null
+  property var hostWidget: null
+  readonly property var barIdentity: hostWidget || root
+
+  // Qt.resolvedUrl resolves relative to *this file's own* location — the
+  // same mechanism BarWidget.qml already uses to find this file
+  // (Qt.resolvedUrl("Panel.qml")). No install-time path editing required:
+  // wherever this plugin is cloned/symlinked, calendar_agenda.py is right
+  // next to it.
+  function urlToPath(url) {
+    return decodeURIComponent(String(url).replace(/^file:\/\//, ""))
+  }
+
+  readonly property string scriptPath: urlToPath(Qt.resolvedUrl("calendar_agenda.py"))
+  // Set via `omarchy bar set de.heimbuerger.agenda name <Name>` (see
+  // README.md § Installation) — not a value to hand-edit here. Defaults to
+  // an obvious placeholder rather than a real name, so an unconfigured
+  // install is easy to notice (1-on-1 matching just never fires) instead
+  // of silently matching against the wrong name.
+  readonly property string myName: root.setting("name", "John Doe")
+  readonly property int startingSoonMinutes: 5
+  readonly property int refreshIntervalSeconds: 60
+
+  // ---- Data. `eventsData` only ever gets replaced by a successful fetch —
+  //      a script-reported error (AG-D5) sets `fetchError` but leaves the
+  //      last good payload in place, so a flaky poll never blanks the widget.
+  property var eventsData: null
+  property string fetchError: ""
+  property int retries: 0
+  // Advances on a short timer, independent of the data poll, so "23m
+  // remaining" ticks down between 60s polls instead of holding still.
+  property date lastTick: new Date()
+
+  readonly property bool loaded: root.eventsData !== null
+  readonly property bool hasError: root.fetchError !== ""
+  readonly property var allEvents: root.loaded && root.eventsData.events ? root.eventsData.events : []
+
+  function findEvent(id) {
+    if (!id) return null
+    for (var i = 0; i < allEvents.length; i++) if (allEvents[i].id === id) return allEvents[i]
+    return null
+  }
+
+  readonly property var currentEvent: root.loaded ? findEvent(root.eventsData.current) : null
+  readonly property var nextEvent: root.loaded ? findEvent(root.eventsData.next) : null
+  readonly property bool hasJoinTarget: !!root.currentEvent || !!root.nextEvent
+
+  readonly property bool startingSoon: !!nextEvent
+    && ((new Date(nextEvent.start) - root.lastTick) / 60000) <= root.startingSoonMinutes
+
+  readonly property string stateName: !root.loaded ? "loading"
+    : root.hasError ? "error"
+    : root.currentEvent ? "in-meeting"
+    : root.startingSoon ? "starting-soon"
+    : root.nextEvent ? "has-next" : "free"
+
+  function colorForKind(kind) {
+    switch (kind) {
+      case "error": return root.bar ? root.bar.urgent : Color.urgent
+      case "in-meeting": return root.bar ? root.bar.urgent : Color.urgent
+      case "starting-soon": return Color.accent
+      case "has-next": return root.barForeground
+      // "free"/"loading": deliberately the same plain foreground clock and
+      // weather use for their normal text, not a dimmed/muted tone — the
+      // idle state should draw the least attention, not look broken.
+      default: return root.barForeground
+    }
+  }
+
+  readonly property color stateColor: colorForKind(stateName)
+
+  function formatUntil(mins) {
+    // Always HH:MMh, never just "37h" — the whole point of this format
+    // (per CLAUDE.md) is that it's unambiguous, which a bare minute count
+    // isn't.
+    var h = Math.floor(mins / 60), m = mins % 60
+    return String(h).padStart(2, "0") + ":" + String(m).padStart(2, "0") + "h"
+  }
+
+  // Bar-label content: one segment per current/next event, plus a trailing
+  // error marker if the last poll failed — the stale data above stays on
+  // screen instead of being replaced by an error message (AG-17).
+  readonly property var displaySegments: {
+    if (!root.loaded) return [{ title: "Loading agenda…", bracket: "", color: colorForKind("loading") }]
+    var segs = []
+    if (root.currentEvent) {
+      var remaining = Math.max(0, Math.round((new Date(root.currentEvent.end) - root.lastTick) / 60000))
+      segs.push({ title: root.currentEvent.title, bracket: remaining + "m remaining", color: colorForKind("in-meeting") })
+    }
+    if (root.nextEvent) {
+      var until = Math.max(0, Math.round((new Date(root.nextEvent.start) - root.lastTick) / 60000))
+      segs.push({
+        title: root.nextEvent.title,
+        bracket: "in " + formatUntil(until),
+        color: colorForKind(root.startingSoon ? "starting-soon" : "has-next")
+      })
+    }
+    if (segs.length === 0) segs.push({ title: "No more meetings", bracket: "", color: colorForKind("free") })
+    if (root.hasError) segs.push({ title: "⚠", bracket: "", color: colorForKind("error") })
+    return segs
+  }
+
+  // ---- Popup proximity coloring (AG-9).
+  function proximityKind(event) {
+    if (event.all_day) return "allday"
+    var start = new Date(event.start)
+    var end = new Date(event.end)
+    if (root.lastTick >= start && root.lastTick < end) return "current"
+    if (end <= root.lastTick) return "past"
+    if ((start - root.lastTick) / 60000 <= root.startingSoonMinutes) return "soon"
+    return "later"
+  }
+
+  function proximityColor(kind) {
+    switch (kind) {
+      case "current": return root.bar ? root.bar.urgent : Color.urgent
+      case "soon": return Color.accent
+      case "past": return Qt.darker(root.barForeground, 2.0)
+      case "allday": return Qt.darker(root.barForeground, 1.4)
+      default: return root.barForeground
+    }
+  }
+
+  function formatRange(event) {
+    if (event.all_day) return "All day"
+    return Qt.formatTime(new Date(event.start), "HH:mm") + "–" + Qt.formatTime(new Date(event.end), "HH:mm")
+  }
+
+  // ---- Actions. bar.run() execs through `bash -lc` (a login shell), which
+  //      is what resolves the script's mise-managed `uv` shebang.
+  function joinUrl(url) {
+    if (!root.bar || !url) return
+    root.bar.run(Util.shellQuote(root.scriptPath) + " open-meeting-window --url " + Util.shellQuote(url))
+  }
+
+  function joinCurrentOrNext() {
+    if (!root.bar) return
+    root.bar.run(Util.shellQuote(root.scriptPath) + " open-meeting-window")
+  }
+
+  function joinEvent(event) {
+    if (!event || !event.conference_uri) return
+    joinUrl(event.conference_uri)
+    root.close()
+  }
+
+  // startNewMeeting/openMeetOverview deliberately don't know the actual
+  // meet.google.com URLs — that's calendar/provider-specific knowledge the
+  // script owns (it's the one place that's supposed to know what backend
+  // this is). QML just asks for an intent via --new/--overview.
+  function startNewMeeting() {
+    if (!root.bar) return
+    root.bar.run(Util.shellQuote(root.scriptPath) + " open-meeting-window --new")
+    root.close()
+  }
+
+  function openMeetOverview() {
+    if (!root.bar) return
+    root.bar.run(Util.shellQuote(root.scriptPath) + " open-meeting-window --overview")
+    root.close()
+  }
+
+  // ---- Lifecycle. Overrides the base Panel's trivial open/close so a click,
+  //      a hotkey summon, and an IPC "open" all refresh data and suppress the
+  //      center-section hover reveal the same way clock/weather do.
+  function open() {
+    refresh()
+    root.controller.show()
+    Qt.callLater(function() {
+      if (root.opened) setCenterHoverRevealSuppressed(true)
+    })
+  }
+
+  function close() {
+    setCenterHoverRevealSuppressed(false)
+    root.controller.hide()
+  }
+
+  function toggle() {
+    if (root.opened) close()
+    else open()
+  }
+
+  function switchPanel(direction) {
+    if (root.bar && typeof root.bar.switchPanelFrom === "function")
+      return root.bar.switchPanelFrom(root.barIdentity, direction)
+    return false
+  }
+
+  function setCenterHoverRevealSuppressed(value) {
+    if (root.bar && "centerHoverRevealSuppressed" in root.bar)
+      root.bar.centerHoverRevealSuppressed = value
+  }
+
+  function scheduleRetry() {
+    if (root.retries >= 3) return
+    root.retries++
+    retryTimer.restart()
+  }
+
+  function refresh() {
+    root.retries = 0
+    if (!agendaProc.running) agendaProc.running = true
+  }
+
+  Component.onCompleted: refresh()
+
+  Process {
+    id: agendaProc
+    command: ["bash", "-lc", Util.shellQuote(root.scriptPath) + " events --name " + Util.shellQuote(root.myName)]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        var raw = String(text || "").trim()
+        if (!raw) { root.scheduleRetry(); return }
+        try {
+          var parsed = JSON.parse(raw)
+          root.retries = 0
+          if (parsed.error) {
+            // Script-reported failure (e.g. gcalcli down): record the error
+            // but keep whatever eventsData we already had.
+            root.fetchError = String(parsed.error)
+          } else {
+            root.eventsData = parsed
+            root.fetchError = ""
+          }
+        } catch (e) {
+          root.scheduleRetry()
+        }
+      }
+    }
+  }
+
+  Timer {
+    id: retryTimer
+    interval: 5000
+    onTriggered: if (!agendaProc.running) agendaProc.running = true
+  }
+
+  Timer {
+    interval: root.refreshIntervalSeconds * 1000
+    running: true
+    repeat: true
+    onTriggered: root.refresh()
+  }
+
+  Timer {
+    interval: 15000
+    running: true
+    repeat: true
+    onTriggered: root.lastTick = new Date()
+  }
+
+  KeyboardPanel {
+    id: panel
+    anchorItem: root.anchorItem
+    owner: root.barIdentity
+    bar: root.bar
+    open: root.opened
+    centerOnBar: true
+    focusTarget: keyCatcher
+    contentWidth: panel.fittedContentWidth(Style.space(400))
+    contentHeight: panel.fittedContentHeight(Math.min(mainColumn.implicitHeight, Style.space(480)))
+
+    PanelKeyCatcher {
+      id: keyCatcher
+      anchors.fill: parent
+      onCloseRequested: root.close()
+      onTabRequested: function(direction) { root.switchPanel(direction) }
+
+      Flickable {
+        id: agendaScroll
+        anchors.fill: parent
+        contentWidth: width
+        contentHeight: mainColumn.implicitHeight
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        interactive: contentHeight > height
+
+        Column {
+          id: mainColumn
+          width: agendaScroll.width
+          spacing: Style.space(8)
+
+          PanelSectionHeader {
+            text: "TODAY'S AGENDA"
+            foreground: root.barForeground
+            fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
+          }
+
+          Text {
+            visible: root.hasError
+            width: parent.width
+            text: "Last refresh failed: " + root.fetchError
+            textFormat: Text.PlainText
+            wrapMode: Text.WordWrap
+            color: root.bar ? root.bar.urgent : Color.urgent
+            font.family: root.bar ? root.bar.fontFamily : Style.font.family
+            font.pixelSize: Style.font.bodySmall
+          }
+
+          Text {
+            visible: root.loaded && root.allEvents.length === 0
+            text: "No events today."
+            textFormat: Text.PlainText
+            color: Qt.darker(root.barForeground, 1.5)
+            font.family: root.bar ? root.bar.fontFamily : Style.font.family
+            font.pixelSize: Style.font.bodySmall
+            font.italic: true
+          }
+
+          Repeater {
+            model: root.allEvents
+
+            Rectangle {
+              id: rowRect
+              required property var modelData
+              width: mainColumn.width
+              height: rowContent.implicitHeight + Style.space(10)
+              radius: Style.cornerRadius
+              readonly property string kind: root.proximityKind(modelData)
+              readonly property color kindColor: root.proximityColor(kind)
+              readonly property bool joinable: !!modelData.conference_uri
+              color: rowMouse.containsMouse && joinable
+                ? Style.hoverFillFor(root.barForeground, Color.accent)
+                : "transparent"
+
+              Row {
+                id: rowContent
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.leftMargin: Style.space(10)
+                anchors.rightMargin: Style.space(10)
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: Style.space(10)
+
+                Text {
+                  text: root.formatRange(rowRect.modelData)
+                  textFormat: Text.PlainText
+                  color: rowRect.kindColor
+                  font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                  font.pixelSize: Style.font.bodySmall
+                  width: Style.space(84)
+                }
+                Text {
+                  text: rowRect.modelData.title
+                  textFormat: Text.PlainText
+                  color: rowRect.kind === "past" ? Qt.darker(root.barForeground, 1.8) : root.barForeground
+                  font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                  font.pixelSize: Style.font.body
+                  elide: Text.ElideRight
+                  width: rowContent.width - Style.space(84) - Style.space(10)
+                    - (rowRect.joinable ? Style.space(20) : 0)
+                }
+                Text {
+                  visible: rowRect.joinable
+                  text: "↗"
+                  color: rowRect.kindColor
+                  font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                  font.pixelSize: Style.font.body
+                }
+              }
+
+              MouseArea {
+                id: rowMouse
+                anchors.fill: parent
+                hoverEnabled: rowRect.joinable
+                enabled: rowRect.joinable
+                cursorShape: rowRect.joinable ? Qt.PointingHandCursor : Qt.ArrowCursor
+                onClicked: root.joinEvent(rowRect.modelData)
+              }
+            }
+          }
+
+          PanelSeparator {
+            foreground: root.barForeground
+          }
+
+          // ---- Pinned "start a new meeting" affordance (AG-10a): an ad-hoc
+          //      meeting, not tied to any calendar event. Pinned at the
+          //      bottom, below the agenda — putting actions above a section
+          //      titled "TODAY'S AGENDA" read as if they were part of it.
+          Rectangle {
+            id: newMeetingRow
+            width: parent.width
+            height: newMeetingContent.implicitHeight + Style.space(12)
+            radius: Style.cornerRadius
+            color: newMeetingMouse.containsMouse
+              ? Style.hoverFillFor(root.barForeground, Color.accent)
+              : "transparent"
+
+            Row {
+              id: newMeetingContent
+              anchors.left: parent.left
+              anchors.leftMargin: Style.space(10)
+              anchors.verticalCenter: parent.verticalCenter
+              spacing: Style.space(8)
+
+              Text {
+                text: "+"
+                color: root.barForeground
+                font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                font.pixelSize: Style.font.title
+                font.bold: true
+              }
+              Text {
+                text: "Start a new meeting"
+                color: root.barForeground
+                font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                font.pixelSize: Style.font.body
+              }
+            }
+
+            MouseArea {
+              id: newMeetingMouse
+              anchors.fill: parent
+              hoverEnabled: true
+              cursorShape: Qt.PointingHandCursor
+              onClicked: root.startNewMeeting()
+            }
+          }
+
+          // ---- Pinned link to the Meet overview screen (recent meetings,
+          //      join-by-code) — distinct from starting an instant meeting above.
+          Rectangle {
+            id: meetOverviewRow
+            width: parent.width
+            height: meetOverviewContent.implicitHeight + Style.space(12)
+            radius: Style.cornerRadius
+            color: meetOverviewMouse.containsMouse
+              ? Style.hoverFillFor(root.barForeground, Color.accent)
+              : "transparent"
+
+            Row {
+              id: meetOverviewContent
+              anchors.left: parent.left
+              anchors.leftMargin: Style.space(10)
+              anchors.verticalCenter: parent.verticalCenter
+              spacing: Style.space(8)
+
+              Text {
+                text: "↗"
+                color: root.barForeground
+                font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                font.pixelSize: Style.font.title
+              }
+              Text {
+                text: "Open Meet"
+                color: root.barForeground
+                font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                font.pixelSize: Style.font.body
+              }
+            }
+
+            MouseArea {
+              id: meetOverviewMouse
+              anchors.fill: parent
+              hoverEnabled: true
+              cursorShape: Qt.PointingHandCursor
+              onClicked: root.openMeetOverview()
+            }
+          }
+        }
+      }
+    }
+  }
+}

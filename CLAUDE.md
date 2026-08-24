@@ -1,89 +1,117 @@
-# calendar-agenda-waybar
+# calendar-agenda (de.heimbuerger.agenda)
 
-A Python script that fetches Google Calendar agenda via `gcalcli` and formats it for display in a Waybar custom module.
+An Omarchy 4 (Quickshell) bar-widget plugin. `calendar_agenda.py` fetches
+and parses the Google Calendar agenda via `gcalcli`; `manifest.json` +
+`BarWidget.qml` + `Panel.qml` render it on the bar and in a day-agenda
+popup. This directory *is* the plugin source — it's symlinked from
+`~/.config/omarchy/plugins/de.heimbuerger.agenda` (see README.md § Installation), not
+copied there.
+
+See `PLUGIN-SPEC.md` for the full requirements/design doc this was built
+from (`AG-n` IDs referenced below trace back to it).
 
 ## Architecture
 
-- **Script**: `calendar_agenda.py` -- a single-file Python script using only stdlib (no dependencies beyond `gcalcli` on PATH).
-- **Invoked via**: waybar runs the script directly via its shebang (`#!/usr/bin/env -S uv run --script`). The waybar exec is `/path/to/calendar-agenda-waybar/calendar_agenda.py status --json --name Alice`. Waybar inherits the Hyprland session environment via uwsm/systemd-run scope, so `uv` is resolvable. `uv` is mise-managed here — the binary is at `~/.local/share/mise/shims/uv` and there is no `~/.local/bin/uv`, so it is that shim directory that has to be on the PATH waybar sees. See the *uv and Waybar's PATH* section in `README.md`.
-- **Data source**: `gcalcli agenda --tsv --nodeclined --military "now" "end of day" --details all`
-- **Waybar config**: `~/.config/waybar/config.jsonc` -- module `custom/agenda`
-- **Waybar styles**: `~/.config/waybar/style.css` -- selectors under `#custom-agenda`
+- **Data (`calendar_agenda.py`)**: single-file, stdlib-only Python (no deps
+  beyond `gcalcli` on PATH). Fetches `gcalcli agenda --tsv --nodeclined
+  --military "00:00" "23:59" --details all` (full day, not just from `now`
+  — the popup needs to show already-ended meetings, `AG-D1`), parses,
+  normalizes 1-on-1 titles, and picks current/next. Independently runnable
+  from a terminal.
+- **Presentation (QML)**: `Panel.qml` polls `calendar_agenda.py events
+  --name <configured name>` every 60s via `Quickshell.Io.Process` and owns all display
+  state (colors, countdown, popup). `BarWidget.qml` is a thin shell that
+  reads that state and renders the bar label + click routing. This split
+  (data process emits raw JSON; QML does all formatting/coloring) is
+  deliberate — see `PLUGIN-SPEC.md` §4.
+- **Invocation**: both the `Process` in `Panel.qml` and `bar.run()` (used
+  for click actions) run the script via `bash -lc`, i.e. a login shell —
+  needed because `uv` is mise-managed (shim at
+  `~/.local/share/mise/shims/uv`, no `~/.local/bin/uv`) and Quickshell's own
+  process environment doesn't reliably carry that shim directory on PATH.
+  Do not invoke the script as a bare argv (`Process { command: [scriptPath, ...] }`)
+  without the `bash -lc` wrapper — that reintroduces the exact PATH problem
+  the old Waybar module had.
+- **Finding the script**: `Panel.qml`'s `scriptPath` is *not* a hardcoded
+  absolute string — it's `urlToPath(Qt.resolvedUrl("calendar_agenda.py"))`,
+  the same relative-to-this-file resolution `BarWidget.qml` already uses to
+  find `Panel.qml`. This works no matter where the plugin is cloned or
+  symlinked from, so nobody installing this plugin has to hand-edit a path
+  in QML. Don't regress this back to a literal path string.
 
-## Waybar integration
+## The `events` JSON contract
 
-### Output format: JSON (--json flag)
+`calendar_agenda.py events --name <configured name>` is what the plugin consumes.
+Shape (see `PLUGIN-SPEC.md` §5 for the full spec):
 
-The script outputs waybar-compatible JSON when `--json` is passed:
-
-```json
-{"text": "...", "tooltip": "...", "class": ["in-meeting", "has-next"]}
+```jsonc
+{
+  "generated_at": "...", "error": null, "now": "...",
+  "current": "<event id or null>", "next": "<event id or null>",
+  "events": [ { "id", "title", "raw_title", "start", "end", "all_day",
+                "location", "calendar", "conference_uri", "html_link" } ]
+}
 ```
 
-The waybar module is configured with `"return-type": "json"`. The `class` array contains CSS classes that can be targeted in `style.css`.
+- `events[]` covers the whole day (start-of-day to end-of-day), including
+  past and all-day events — the widget/popup filters, the script doesn't.
+- `error` is a string (with `events: []`) when `gcalcli` fails; the script
+  always exits 0 so a bad payload never hides the widget (`AG-D5`).
+- `current`/`next` only ever reference timed (non-all-day) events, and
+  `current` picks the **earliest-started** event among overlaps — the
+  selection loop only assigns `current` once (first match wins), which is
+  what makes this correct given gcalcli's output is start-time ascending
+  (`AG-D7` — a confirmed bug in the original selection logic, fixed here).
+- `conference_uri` is pre-resolved with the `hangout_link` fallback already
+  applied (`AG-D3`) — don't re-apply that fallback in QML.
 
-### Current CSS classes
+There is no `status` command and no `--json` flag on `events` — `events`
+is always JSON, unconditionally. An earlier version had a `status` command
+emitting Waybar-shaped `{"text", "tooltip", "class"}` output (`PLUGIN-SPEC.md`
+§3, "Route A"), kept initially as a fallback in case the plugin didn't pan
+out. It was deleted once the plugin actually worked, since "before the
+widget exists" was its only real justification.
 
-| Class | When | Meaning |
-|-------|------|---------|
-| `in-meeting` | `now` falls within a timed event | Currently in a meeting |
-| `has-next` | There is a future timed event today | There is an upcoming meeting |
-| `free` | No current or upcoming meetings | Done for the day |
+## Title normalization
 
-Classes can combine: when in a meeting with another one coming, both `in-meeting` and `has-next` are set. Target the combination in CSS with `#custom-agenda.in-meeting.has-next`.
+Events titled `"<other> / Alice"` or `"Alice / <other>"` are rewritten to
+`"1-on-1 w/ <other>"`, where `Alice` is the `--name` value. This is driven
+by the `--name` CLI flag
+(`build_one_on_one_pattern`), not a hardcoded constant — every subcommand
+that touches titles takes `--name` explicitly.
 
-### Pango markup for inline styling
+## Chromium meeting window
 
-Waybar renders text through GTK/Pango. Pango supports `<span>` tags with Pango-specific attributes (`foreground`, `weight`, etc.) -- **not CSS attributes**. `<span class="...">` is not valid Pango and causes waybar to silently render nothing.
+`open-meeting-window [--url URL | --new | --overview]` launches Chromium
+(`--user-data-dir=~/.config/chromium-meeting-profile --class=chromium-meeting`)
+with, in order: the given `--url`, `MEET_NEW_MEETING_URL` for `--new`,
+`MEET_OVERVIEW_URL` for `--overview`, or the current/next meeting's
+`conference_uri` falling back to `MEET_OVERVIEW_URL` if none of those flags
+are given. It does **not** pick a monitor or position the window —
+`~/.config/hypr/windows.lua`'s `chromium-meeting` rule owns all of that
+(float, pin, external monitor, size, position). A prior version of this
+script raced that rule with its own workspace/monitor dispatch and
+sometimes lost; that logic was removed entirely rather than patched
+(`AG-20`, `AG-21`) — don't reintroduce per-monitor dispatch here.
 
-**The chosen approach**: use Pango markup for inline text styling (e.g., dimming times with `<span foreground='#888888'>`) combined with CSS classes for module-level state styling (e.g., `in-meeting`, `has-next`).
+**QML never contains a literal meeting-provider URL.** `--new`/`--overview`
+exist specifically so `Panel.qml` can ask for an intent instead of knowing
+what `meet.google.com/new` is — this script is the sole owner of that
+knowledge, matching the same "Python owns calendar truth" boundary as
+everything else in this file. If you add another QML action that needs a
+fixed URL, add a flag here rather than hardcoding the URL in QML.
 
-**CRITICAL**: When using Pango markup, all text content must be properly escaped for XML. Use Python's `html.escape()` on any dynamic text (like calendar event titles) to prevent special characters (`&`, `<`, `>`, `"`, `'`) from breaking the parser. Unescaped characters cause waybar to silently fail to render the module.
+## QML notes for future changes
 
-Example:
-```python
-from html import escape as html_escape
-title = "Learning & Development"
-text = f"{html_escape(title)} <span foreground='#888888'>[in 10m]</span>"
-```
-
-### Waybar config gotchas
-
-- **No literal newlines in JSON string values.** Waybar's JSONC parser silently rejects modules with line breaks inside string fields. The entire module disappears with no error.
-- **Invalid `return-type` values are silent.** Only `"json"` is valid. Anything else (e.g., `"pango"`) causes the module to silently not load.
-- **Non-zero exit codes hide the module.** If the script exits non-zero, waybar hides the module entirely with no error message.
-- **Waybar environment**: Waybar runs inside a systemd scope started by the uwsm app daemon. It inherits the Hyprland session environment (including `~/.local/bin`), not the minimal `systemctl --user show-environment` defaults. Do not rely on `systemctl --user show-environment` to reflect what waybar actually sees — check `/proc/$(pgrep -x waybar)/environ` instead.
-- **ALWAYS restart waybar after config changes**: `omarchy-restart-waybar`. This is required after ANY edit to `~/.config/waybar/config.jsonc` for changes to take effect. CSS changes reload automatically (`reload_style_on_change: true`) but config changes do not.
-- **Waybar logs** are not in `journalctl --user -u waybar` (it's started by Hyprland, not systemd). Use `journalctl --user -b | grep waybar` instead, or run `waybar` directly in a terminal to see stderr.
-
-## Script details
-
-### CLI structure
-
-Uses `argparse` with subcommands. Global flags go before the subcommand:
-
-```
-calendar_agenda.py [--json] <command>
-```
-
-Currently the only command is `next`. Without `--json`, output is plain text.
-
-### Title normalization
-
-Calendar events titled `"Henrik / <name>"` or `"<name> / Henrik"` are rewritten to `"1-on-1 w/ <name>"`. The name `Henrik` is defined as `MY_NAME` at the top of the script.
-
-### Time formatting
-
-All times are relative, formatted as `HH:MMh` (e.g., `01:23h`). This makes it unambiguous that we're showing hours and minutes, not minutes and seconds.
-
-### All-day events
-
-All-day events are filtered out for the `next` command since they don't have meaningful start/end times for "am I in this meeting right now" logic.
-
-## Meeting Window Script
-
-The `open-meeting-window.sh` script opens the next meeting URL in Chromium on a specific monitor.
-
-**Chromium `--class` limitation**: The `--class` flag only works when combined with `--user-data-dir`. We use a persistent profile directory at `~/.config/chromium-meeting-profile` so that login state and cookies persist across meeting windows.
-
-**Hyprland window rules**: Using the new block-based syntax (as of Hyprland's recent versions) in `~/.config/hypr/apps.conf`. The meeting window is configured with class `chromium-meeting` and positioned using expressions like `(monitor_w-window_w-50)` for dynamic placement. See [Hyprland Window Rules](https://wiki.hypr.land/Configuring/Window-Rules/) for the latest syntax.
+- `Panel.qml` never lets a failed/malformed poll overwrite `eventsData` —
+  only a payload with `error: null` replaces it; a script-reported error
+  just sets `fetchError` so stale current/next info stays on screen
+  (`AG-17`). Don't simplify this to "always assign the parsed payload."
+- Any `Text` rendering a calendar-derived string (title, time range) must
+  set `textFormat: Text.PlainText`. Qt's default `AutoText` will
+  autodetect and mangle a title that happens to contain something
+  tag-like (e.g. `<Standup>`) — this is the QML analog of the Pango
+  `html.escape()` requirement the old Waybar module had.
+- Vertical bars (28px) show a single state-colored calendar glyph instead
+  of the text label (`AG-7`) — there's no vertical multi-line text layout
+  here the way `omarchy.clock` has one.

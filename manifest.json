@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "de.heimbuerger.agenda",
+  "name": "Agenda",
+  "version": "1.0.0",
+  "author": "Henrik Heimbuerger",
+  "description": "Current and upcoming meetings, with a day agenda popup",
+  "kinds": ["bar-widget"],
+  "entryPoints": { "barWidget": "BarWidget.qml" },
+  "barWidget": {
+    "displayName": "Agenda",
+    "description": "Current and upcoming meetings, with a day agenda popup",
+    "category": "Time",
+    "allowMultiple": false,
+    "defaultSection": "center",
+    "defaults": { "name": "John Doe" },
+    "schema": [
+      { "key": "name", "type": "string", "label": "Your name (for 1-on-1 title matching, e.g. \"Alice / <name>\")" }
+    ]
+  }
+}

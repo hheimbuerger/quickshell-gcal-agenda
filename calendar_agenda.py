@@ -2,48 +2,51 @@
 # /// script
 # requires-python = ">=3.12"
 # ///
-"""Parse gcalcli agenda TSV output for use in waybar."""
+"""Parse gcalcli agenda TSV output for the Omarchy calendar-agenda bar plugin."""
 
 import argparse
 import csv
-from html import escape as html_escape
 import io
 import json
 import os
 import re
 import subprocess
 import sys
-from datetime import datetime, timedelta
+from datetime import datetime
 
-
-SEPARATOR = " ★ "
+START_OF_DAY = "00:00"
 END_OF_DAY = "23:59"
+MEET_OVERVIEW_URL = "https://meet.google.com"
+MEET_NEW_MEETING_URL = "https://meet.google.com/new"
+CHROMIUM_MEETING_CLASS = "chromium-meeting"
+CHROMIUM_MEETING_PROFILE_DIR = "~/.config/chromium-meeting-profile"
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Parse gcalcli agenda TSV output for use in waybar.",
+        description="Parse gcalcli agenda TSV output for the calendar-agenda bar plugin.",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    status_parser = subparsers.add_parser("status", help="Render current/next meeting as waybar module")
-    status_parser.add_argument("--json", action="store_true", help="Output as waybar JSON")
-    status_parser.add_argument(
+    events_parser = subparsers.add_parser("events", help="Print today's full agenda as JSON, for the bar plugin")
+    events_parser.add_argument(
         "--name",
         help="Your name for 1-on-1 meeting title normalization (e.g., 'Alice'). If not specified, 1-on-1 renaming is disabled."
     )
-    status_parser.add_argument(
-        "--starting-soon-minutes",
-        type=int,
-        default=5,
-        help="Minutes threshold for 'starting-soon' CSS class (default: 5)"
+
+    subparsers.add_parser("next-meeting-url", help="Print the conference URL for the current or next upcoming meeting")
+
+    open_meeting_parser = subparsers.add_parser("open-meeting-window", help="Open a meeting URL in a floating Chromium window")
+    open_meeting_target = open_meeting_parser.add_mutually_exclusive_group()
+    open_meeting_target.add_argument("--url", help="URL to open (default: current/next meeting's conference URL, fallback: meet.google.com)")
+    open_meeting_target.add_argument(
+        "--new", action="store_true", dest="new_meeting",
+        help="Start a new ad-hoc meeting, not tied to any calendar event"
     )
-
-    subparsers.add_parser("next-meeting-url", help="Print the conference URL for the next meeting")
-
-    open_meeting_parser = subparsers.add_parser("open-meeting-window", help="Open meeting URL in Chromium")
-    open_meeting_parser.add_argument("--float", action="store_true", dest="use_float", help="Open as floating window")
-    open_meeting_parser.add_argument("--url", help="URL to open (default: next meeting's conference URL, fallback: meet.google.com)")
+    open_meeting_target.add_argument(
+        "--overview", action="store_true",
+        help="Open the meeting provider's overview screen (recent meetings, join by code)"
+    )
 
     return parser
 
@@ -53,7 +56,7 @@ def fetch_agenda() -> str | None:
         result = subprocess.run(
             [
                 "gcalcli", "agenda", "--tsv", "--nodeclined", "--military",
-                "now", END_OF_DAY, "--details", "all",
+                START_OF_DAY, END_OF_DAY, "--details", "all",
             ],
             capture_output=True,
             text=True,
@@ -103,117 +106,90 @@ def normalize_title(title: str, one_on_one_pattern: re.Pattern | None = None) ->
     return title
 
 
+def build_one_on_one_pattern(name: str | None) -> re.Pattern | None:
+    if not name:
+        return None
+    return re.compile(rf"^(?P<before>.+?) / {re.escape(name)}$|^{re.escape(name)} / (?P<after>.+?)$")
+
+
 def parse_event_datetime(date_str: str, time_str: str) -> datetime:
     return datetime.strptime(f"{date_str} {time_str}", "%Y-%m-%d %H:%M")
 
 
-def format_relative_until(delta: timedelta) -> str:
-    """Format time until a future event (HH:MMh format)."""
-    total_minutes = int(delta.total_seconds()) // 60
-    hours, minutes = divmod(total_minutes, 60)
-    return f"{hours:02d}:{minutes:02d}h"
+def select_current_and_upcoming(timed_events: list[dict], now: datetime) -> tuple[dict | None, dict | None]:
+    """Pick the in-progress and next timed event. Assumes timed_events is start-time ascending
+    (gcalcli's own output order), so the first overlap found is the earliest-started one."""
+    current = None
+    upcoming = None
+    for event in timed_events:
+        start = parse_event_datetime(event["start_date"], event["start_time"])
+        end = parse_event_datetime(event["end_date"], event["end_time"])
+        if current is None and start <= now < end:
+            current = event
+        elif upcoming is None and start > now:
+            upcoming = event
+    return current, upcoming
 
 
-def format_relative_remaining(delta: timedelta) -> str:
-    """Format time remaining in current event (Nm format)."""
-    total_minutes = int(delta.total_seconds()) // 60
-    return f"{total_minutes}m"
+def resolved_conference_uri(event: dict) -> str | None:
+    return event.get("conference_uri") or event.get("hangout_link") or None
 
 
 def get_next_meeting_url(events: list[dict], now: datetime) -> str | None:
     """Return the conference URL for the current or next upcoming meeting, or None."""
     timed_events = [e for e in events if not e["all_day"]]
-    for event in timed_events:
-        start = parse_event_datetime(event["start_date"], event["start_time"])
-        end = parse_event_datetime(event["end_date"], event["end_time"])
-        if start <= now < end or start > now:
-            return event.get("conference_uri") or event.get("hangout_link") or None
-    return None
+    current, upcoming = select_current_and_upcoming(timed_events, now)
+    event = current or upcoming
+    return resolved_conference_uri(event) if event else None
 
 
-def cmd_status(
-    events: list[dict],
-    now: datetime,
-    as_json: bool = False,
-    one_on_one_pattern: re.Pattern | None = None,
-    starting_soon_minutes: int = 5,
-):
-    timed_events = [e for e in events if not e["all_day"]]
-
-    current = None
-    upcoming = None
-
-    for event in timed_events:
-        start = parse_event_datetime(event["start_date"], event["start_time"])
-        end = parse_event_datetime(event["end_date"], event["end_time"])
-
-        if start <= now < end:
-            current = event
-        elif start > now and upcoming is None:
-            upcoming = event
-
-    if as_json:
-        classes = []
-        text_parts = []
-        tooltip_parts = []
-
-        if current:
-            classes.append("in-meeting")
-            end = parse_event_datetime(current["end_date"], current["end_time"])
-            remaining = format_relative_remaining(end - now)
-            title = normalize_title(current["title"], one_on_one_pattern)
-            text_parts.append(f"{html_escape(title)} <span foreground='#888888'>[{remaining} remaining]</span>")
-
-        if upcoming:
-            classes.append("has-next")
-            start = parse_event_datetime(upcoming["start_date"], upcoming["start_time"])
-            minutes_until = (start - now).total_seconds() / 60
-            if minutes_until <= starting_soon_minutes:
-                classes.append("starting-soon")
-            until = format_relative_until(start - now)
-            title = normalize_title(upcoming["title"], one_on_one_pattern)
-            text_parts.append(f"{html_escape(title)} <span foreground='#888888'>[in {until}]</span>")
-
-        if not text_parts:
-            classes.append("free")
-            text_parts.append("No more meetings")
-
-        remaining_events = sorted(
-            (e for e in timed_events if parse_event_datetime(e["end_date"], e["end_time"]) > now),
-            key=lambda e: parse_event_datetime(e["start_date"], e["start_time"]),
-        )
-        if remaining_events:
-            for e in remaining_events:
-                title = normalize_title(e["title"], one_on_one_pattern)
-                tooltip_parts.append(f"{e['start_time']} - {e['end_time']}: {title}")
-        else:
-            tooltip_parts.append("No more meetings today.")
-
-        output = {
-            "text": SEPARATOR.join(text_parts),
-            "tooltip": "\n".join(tooltip_parts),
-            "class": classes,
-        }
-        print(json.dumps(output, ensure_ascii=False))
+def event_to_json(event: dict, one_on_one_pattern: re.Pattern | None) -> dict:
+    raw_title = event["title"]
+    if event["all_day"]:
+        start = f"{event['start_date']}T00:00:00"
+        end = f"{event['end_date']}T00:00:00"
     else:
-        parts = []
+        start = f"{event['start_date']}T{event['start_time']}:00"
+        end = f"{event['end_date']}T{event['end_time']}:00"
+    return {
+        "id": event["id"],
+        "title": normalize_title(raw_title, one_on_one_pattern),
+        "raw_title": raw_title,
+        "start": start,
+        "end": end,
+        "all_day": event["all_day"],
+        "location": event["location"],
+        "calendar": event["calendar"],
+        "conference_uri": resolved_conference_uri(event),
+        "html_link": event["html_link"],
+    }
 
-        if current:
-            end = parse_event_datetime(current["end_date"], current["end_time"])
-            remaining = format_relative_remaining(end - now)
-            title = normalize_title(current["title"], one_on_one_pattern)
-            parts.append(f"{title} ({remaining} remaining)")
 
-        if upcoming:
-            start = parse_event_datetime(upcoming["start_date"], upcoming["start_time"])
-            until = format_relative_until(start - now)
-            title = normalize_title(upcoming["title"], one_on_one_pattern)
-            parts.append(f"{title} (in {until})")
+def cmd_events(events: list[dict], now: datetime, one_on_one_pattern: re.Pattern | None = None):
+    timed_events = [e for e in events if not e["all_day"]]
+    current, upcoming = select_current_and_upcoming(timed_events, now)
+    now_str = now.strftime("%Y-%m-%dT%H:%M:%S")
+    output = {
+        "generated_at": now_str,
+        "error": None,
+        "now": now_str,
+        "current": current["id"] if current else None,
+        "next": upcoming["id"] if upcoming else None,
+        "events": [event_to_json(e, one_on_one_pattern) for e in events],
+    }
+    print(json.dumps(output, ensure_ascii=False))
 
-        if parts:
-            print(SEPARATOR.join(parts))
-        else:
-            print("No more meetings today.")
+
+def events_error_json(now: datetime, error: str) -> str:
+    now_str = now.strftime("%Y-%m-%dT%H:%M:%S")
+    return json.dumps({
+        "generated_at": now_str,
+        "error": error,
+        "now": now_str,
+        "current": None,
+        "next": None,
+        "events": [],
+    }, ensure_ascii=False)
 
 
 def cmd_next_meeting_url(events: list[dict], now: datetime):
@@ -225,86 +201,74 @@ def cmd_next_meeting_url(events: list[dict], now: datetime):
         sys.exit(1)
 
 
-def cmd_open_meeting_window(events: list[dict], now: datetime, use_float: bool, url: str | None):
-    # Determine URL to open
-    if url is not None:
+def cmd_open_meeting_window(
+    events: list[dict],
+    now: datetime,
+    url: str | None,
+    new_meeting: bool = False,
+    overview: bool = False,
+):
+    # Monitor placement, floating, and position are owned entirely by the
+    # chromium-meeting Hyprland window rule in ~/.config/hypr/windows.lua —
+    # dispatching a monitor/workspace switch here would race that rule and
+    # sometimes lose (see PLUGIN-SPEC.md AG-21). This just launches the window.
+    #
+    # --new and --overview exist so the QML side never has to know a literal
+    # meet.google.com URL — it asks for an intent ("start something new",
+    # "show me the overview"), and this script (the sole owner of calendar/
+    # meeting-provider knowledge) resolves that into an actual URL.
+    if new_meeting:
+        meeting_url = MEET_NEW_MEETING_URL
+    elif overview:
+        meeting_url = MEET_OVERVIEW_URL
+    elif url is not None:
         meeting_url = url
     else:
         meeting_url = get_next_meeting_url(events, now)
         if not meeting_url:
-            print("No meeting URL found, falling back to meet.google.com", file=sys.stderr)
-            meeting_url = "https://meet.google.com"
+            print(f"No meeting URL found, falling back to {MEET_OVERVIEW_URL}", file=sys.stderr)
+            meeting_url = MEET_OVERVIEW_URL
 
-    # Priority order of monitors: prefer external monitors, laptop as last resort
-    monitor_priority = ["DP-1", "DP-2", "eDP-1"]
-
-    # Get all monitors
-    monitors_result = subprocess.run(["hyprctl", "monitors", "-j"], capture_output=True, text=True)
-    monitors = json.loads(monitors_result.stdout)
-    monitor_names = {m["name"] for m in monitors}
-
-    # Find first available monitor from priority list
-    active_monitor_name = next((m for m in monitor_priority if m in monitor_names), None)
-    if not active_monitor_name:
-        active_monitor_name = next((m["name"] for m in monitors if m.get("focused")), None)
-
-    monitor_info = next(m for m in monitors if m["name"] == active_monitor_name)
-    active_workspace = monitor_info["activeWorkspace"]["id"]
-
-    # Focus the target monitor's workspace so Chromium opens there
-    subprocess.run(["hyprctl", "dispatch", "workspace", str(active_workspace)])
-
-    if not use_float:
-        subprocess.run(["hyprctl", "dispatch", "layoutmsg", "preselect right"])
-
-    # Launch Chromium with meeting URL
     # Note: --class only works with --user-data-dir; persistent profile preserves login state
-    meeting_profile = os.path.expanduser("~/.config/chromium-meeting-profile")
+    meeting_profile = os.path.expanduser(CHROMIUM_MEETING_PROFILE_DIR)
     subprocess.Popen(
-        ["chromium", f"--user-data-dir={meeting_profile}", "--class=chromium-meeting", "--new-window", meeting_url],
+        [
+            "chromium",
+            f"--user-data-dir={meeting_profile}",
+            f"--class={CHROMIUM_MEETING_CLASS}",
+            "--new-window",
+            meeting_url,
+        ],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
-    # Float mode: positioning is handled by the Hyprland window rule for chromium-meeting
 
 
 def main(argv: list[str] | None = None):
     parser = build_parser()
     args = parser.parse_args(argv)
 
+    now = datetime.now()
     tsv_text = fetch_agenda()
 
     if tsv_text is None:
-        if args.command == "status":
-            if args.json:
-                print(json.dumps({"text": "Couldn't load agenda", "tooltip": "gcalcli failed", "class": ["error"]}))
-            else:
-                print("Couldn't load agenda")
+        if args.command == "events":
+            print(events_error_json(now, "gcalcli failed or timed out"))
             sys.exit(0)
         sys.exit(1)
 
     events = parse_agenda(tsv_text)
 
-    now = datetime.now()
-
     match args.command:
-        case "status":
-            one_on_one_pattern = None
-            if args.name:
-                one_on_one_pattern = re.compile(
-                    rf"^(?P<before>.+?) / {re.escape(args.name)}$|^{re.escape(args.name)} / (?P<after>.+?)$"
-                )
-            cmd_status(
-                events,
-                now,
-                as_json=args.json,
-                one_on_one_pattern=one_on_one_pattern,
-                starting_soon_minutes=args.starting_soon_minutes,
-            )
+        case "events":
+            one_on_one_pattern = build_one_on_one_pattern(args.name)
+            cmd_events(events, now, one_on_one_pattern=one_on_one_pattern)
         case "next-meeting-url":
             cmd_next_meeting_url(events, now)
         case "open-meeting-window":
-            cmd_open_meeting_window(events, now, use_float=args.use_float, url=args.url)
+            cmd_open_meeting_window(
+                events, now, url=args.url, new_meeting=args.new_meeting, overview=args.overview
+            )
 
 
 if __name__ == "__main__":
@@ -312,5 +276,10 @@ if __name__ == "__main__":
         main()
     except Exception as e:
         print(f"Unexpected error: {e}", file=sys.stderr)
-        print(json.dumps({"text": "Couldn't load agenda", "tooltip": str(e), "class": ["error"]}))
-        sys.exit(0)
+        # "events" guarantees JSON + exit 0 (AG-D5) since the plugin polls it
+        # on a timer and can't tolerate a crash taking the widget down with
+        # it. Every other command just fails like a normal CLI tool.
+        if "events" in sys.argv:
+            print(events_error_json(datetime.now(), str(e)))
+            sys.exit(0)
+        sys.exit(1)

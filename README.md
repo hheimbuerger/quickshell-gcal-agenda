@@ -1,33 +1,50 @@
-# calendar-agenda-waybar
+# calendar-agenda (de.heimbuerger.agenda)
 
-A Python script that displays your Google Calendar agenda in Waybar, showing current and upcoming meetings with visual state indicators.
+An Omarchy 4 (Quickshell) bar-widget plugin that shows your Google Calendar
+agenda: current/next meeting on the bar, with a right-click popup listing
+every event of the day.
+
+The Python side (`calendar_agenda.py`) does all calendar work — fetching via
+`gcalcli`, parsing, 1-on-1 title normalization, current/next selection — and
+is independently runnable from a terminal. The QML side (`manifest.json`,
+`BarWidget.qml`, `Panel.qml`) owns everything visual: layout, theme colors,
+the live countdown, and the popup.
+
+See `PLUGIN-SPEC.md` for the full design rationale and requirements.
 
 ## Features
 
-- Shows current meeting with time remaining
-- Shows next upcoming meeting with time until start
-- Tooltip shows all remaining events of the day (`HH:MM-HH:MM: Title`)
-- CSS classes for styling based on meeting state (`in-meeting`, `has-next`, `starting-soon`, `free`)
-- Left-click opens next meeting's URL in a floating browser window (falls back to meet.google.com if no meeting)
-- Right-click opens meet.google.com for browsing/joining meetings manually
-- Normalizes 1-on-1 meeting titles
+- Bar label: current meeting with time remaining, next meeting with time
+  until start, colored by state from the active Omarchy theme (never
+  hardcoded hex — recolors live on `omarchy theme set`).
+- Right-click popup: every event of the day, including ones that already
+  ended (so a meeting that's running long stays joinable), color-coded by
+  proximity, with a one-click join for any row that has a conference link.
+- Two pinned popup rows not tied to any calendar event: "Start a new
+  meeting" (an instant ad-hoc call) and "Open Meet" (the provider's
+  overview screen — recent meetings, join by code).
+- Left click joins the current/next meeting directly; middle click forces a
+  refresh.
+- Normalizes 1-on-1 meeting titles (`Bob / Alice` → `1-on-1 w/ Bob`, where
+  `Alice` is your own configured name).
 
 ## Requirements
 
 - [uv](https://docs.astral.sh/uv/) managed via [mise](https://mise.jdx.dev/) (see note below)
 - [gcalcli](https://github.com/insanum/gcalcli) configured with your Google Calendar
-- Waybar
+- Omarchy 4.x ("Quattro") with its Quickshell-based bar
 - Hyprland (for the `open-meeting-window` subcommand)
 - Chromium
 
 ## Installation
 
-1. Clone this repository:
+1. Clone this repository somewhere permanent — the checkout itself becomes
+   the plugin source, so avoid moving it later without re-symlinking:
    ```bash
-   git clone <repo-url> /path/to/calendar-agenda-waybar
+   git clone <repo-url> /path/to/calendar-agenda
    ```
 
-2. Install `uv` via mise (important — see [uv and Waybar's PATH](#uv-and-waybars-path)):
+2. Install `uv` via mise (see [uv and the login-shell PATH](#uv-and-the-login-shell-path)):
    ```bash
    mise use -g uv
    ```
@@ -37,124 +54,101 @@ A Python script that displays your Google Calendar agenda in Waybar, showing cur
    gcalcli agenda
    ```
 
-4. Add the custom module to your Waybar config (`~/.config/waybar/config.jsonc`):
-   ```jsonc
-   {
-     "modules-center": ["custom/agenda"],
-
-     "custom/agenda": {
-       "format": "{}",
-       "exec": "/path/to/calendar_agenda.py status --json --name YourName",
-       "return-type": "json",
-       "interval": 60,
-       "on-click": "/path/to/calendar_agenda.py open-meeting-window --float",
-       "on-click-right": "/path/to/calendar_agenda.py open-meeting-window --float --url https://meet.google.com"
-     }
-   }
-   ```
-
-   **Note**: All invocations use the script's uv shebang directly — no explicit `python3`. Replace `YourName` with your name for 1-on-1 meeting normalization, or omit `--name` entirely to disable it.
-
-5. Add styling to `~/.config/waybar/style.css`:
-   ```css
-   #custom-agenda {
-     padding: 0 10px;
-     color: #cdd6f4;
-   }
-
-   #custom-agenda.in-meeting {
-     background-color: #f38ba8;
-     color: #1e1e2e;
-   }
-
-   #custom-agenda.has-next {
-     background-color: #fab387;
-     color: #1e1e2e;
-   }
-
-   #custom-agenda.starting-soon {
-     background-color: #f9e2af;
-     color: #1e1e2e;
-   }
-
-   #custom-agenda.free {
-     color: #a6e3a1;
-   }
-   ```
-
-6. Restart Waybar:
+4. Symlink the repo into Omarchy's plugin directory and enable it:
    ```bash
-   killall waybar && waybar &
+   ln -s /path/to/calendar-agenda ~/.config/omarchy/plugins/de.heimbuerger.agenda
+   omarchy-shell shell rescanPlugins
+   omarchy plugin enable de.heimbuerger.agenda
+   omarchy bar move de.heimbuerger.agenda --section center
    ```
 
-## Configuration
+   `Panel.qml` finds `calendar_agenda.py` itself (`Qt.resolvedUrl` against
+   its own file location — the same way `BarWidget.qml` finds `Panel.qml`),
+   so there's no path to edit no matter where you cloned it in step 1.
 
-Configure behavior via command-line arguments:
+   Editing a `.qml` file here does **not** hot-reload on save the way it
+   would for a plugin copied directly into `~/.config/omarchy/plugins/`:
+   the shell's file watcher (`inotifywait -r` on the plugins dir) doesn't
+   follow the symlink into this repo. After editing, run:
+   ```bash
+   omarchy-shell shell rescanPlugins
+   ```
+   to pick the change up (confirmed live — a plain save does nothing, this
+   command does).
 
-These are arguments to the `status` subcommand:
-
-- `--name NAME`: Your name for 1-on-1 title normalization (e.g., `--name Alice`). If omitted, 1-on-1 renaming is disabled.
-- `--starting-soon-minutes N`: Minutes threshold for "starting soon" state (default: 5)
+5. Set your name for 1-on-1 title matching (`"Alice / <name>"`) — it
+   defaults to the placeholder `John Doe`, which matches nothing on
+   purpose:
+   ```bash
+   omarchy bar set de.heimbuerger.agenda name YourName
+   ```
+   This is a real plugin setting (`manifest.json`'s `barWidget.schema`),
+   stored inline on the widget's entry in `~/.config/omarchy/shell.json` —
+   not a value to hand-edit in QML.
 
 ## Subcommands
 
 | Command | Description |
 |---------|-------------|
-| `status [--json] [--name NAME] [--starting-soon-minutes N]` | Render current/next meeting; `--json` outputs waybar-compatible JSON |
+| `events [--name NAME]` | Print today's full agenda (past, current, and future events) as JSON. This is what the plugin polls. Always JSON — there's no `--json` flag. |
 | `next-meeting-url` | Print the conference URL of the current or next meeting |
-| `open-meeting-window [--float] [--url URL]` | Open meeting in Chromium; omit `--url` to use the next meeting's URL (falls back to meet.google.com) |
+| `open-meeting-window [--url URL \| --new \| --overview]` | Open a meeting in a floating Chromium window: `--url` for a specific link, `--new` for an instant ad-hoc meeting, `--overview` for the provider's overview screen, or omit all three to use the current/next meeting's URL (falls back to the overview screen) |
 
-## CSS Classes
+## The plugin (`manifest.json`, `BarWidget.qml`, `Panel.qml`)
 
-| Class | Condition | Meaning |
-|-------|-----------|---------|
-| `in-meeting` | Currently in a timed event | You're in a meeting right now |
-| `has-next` | Upcoming timed event today | You have another meeting coming |
-| `starting-soon` | Next meeting starts within 5 minutes | Meeting is about to start |
-| `free` | No current or upcoming meetings | Done for the day |
+- `Panel.qml` owns the data: it polls `calendar_agenda.py events` every 60s
+  via `Quickshell.Io.Process`, keeps the last good payload if a poll fails
+  (never blanks the widget), and ticks a countdown independently of the
+  poll every 15s.
+- `BarWidget.qml` is a thin shell: it reads display state off the loaded
+  `Panel.qml` and renders the bar label plus click routing.
+- Bar states (`loading`, `error`, `in-meeting`, `starting-soon`, `has-next`,
+  `free`) map to theme tokens (`bar.urgent`, `Color.accent`,
+  `bar.foreground`/`barForeground`, `Color.muted`) — see `PLUGIN-SPEC.md` §6.
+- Vertical bars (left/right, 28px) show a single state-colored calendar
+  glyph instead of the text label; the popup works identically in either
+  orientation.
 
-Classes can combine (e.g., `in-meeting` + `has-next`). Target combinations with `#custom-agenda.in-meeting.has-next`.
+## Chromium meeting window
 
-## Output Format
+`open-meeting-window` launches Chromium with class `chromium-meeting` using
+a persistent profile at `~/.config/chromium-meeting-profile` (`--class`
+only works together with `--user-data-dir`, hence the profile). It does
+**not** select a monitor or position the window itself — that's entirely
+owned by the Hyprland window rule in `~/.config/hypr/windows.lua`
+(`float = true`, `pin = true`, `monitor = screens.external`, fixed size,
+top-right offset). A script-side dispatch would race that rule and
+sometimes lose, which is why it was removed (`PLUGIN-SPEC.md` `AG-20`/`AG-21`).
 
-**Text display** (when in meeting + upcoming):
-```
-Board meeting [44m remaining] ★ 1-on-1 w/ Alice [in 01:15h]
-```
+The `--new`/`--overview` flags exist so the QML side never has to contain a
+literal `meet.google.com` URL — the widget asks for an *intent* ("start
+something new", "show the overview"), and this script, as the sole owner of
+calendar/meeting-provider knowledge, decides what that resolves to. If you
+ever swap calendar backends, this file is the only place that should need
+to change.
 
-**Tooltip** (all remaining events):
-```
-14:00 - 15:00: Board meeting
-15:30 - 16:00: Sync w/ Bob
-17:15 - 18:00: 1-on-1 w/ Alice
-```
+## uv and the login-shell PATH
 
-## Chromium Meeting Window
-
-The `open-meeting-window` subcommand opens a Chromium window with class `chromium-meeting` using a persistent profile at `~/.config/chromium-meeting-profile` (preserves login state). It targets monitors in priority order `DP-1 → DP-2 → eDP-1` and positions the floating window in the top-right corner.
-
-**Hyprland window rules**: Set rules for `class:chromium-meeting` in your Hyprland config (e.g., `~/.config/hypr/apps.conf`) to make the window float automatically.
-
-## uv and Waybar's PATH
-
-The script uses a `uv` shebang (`#!/usr/bin/env -S uv run --script`). Waybar does not inherit your shell's PATH — it gets a minimal PATH set at session startup by the display manager and compositor. If `uv` was installed via the standalone installer (to `~/.local/bin/uv`), it won't be found by Waybar at boot, and the module will silently disappear.
-
-The fix is to install `uv` via [mise](https://mise.jdx.dev/), which puts a shim in `~/.local/share/mise/shims/` — a directory that *is* included in the boot-time PATH on mise-based setups:
-
-```bash
-mise use -g uv        # installs uv and creates the shim
-rm ~/.local/bin/uv    # remove the standalone install if present
-```
-
-After this, `uv` is found at boot, and the module loads correctly without needing a manual Waybar restart. Use `mise upgrade uv` to keep it current (`uv self update` no longer applies).
+The script uses a `uv` shebang (`#!/usr/bin/env -S uv run --script`). `uv`
+is mise-managed here, with its shim at `~/.local/share/mise/shims/uv` (no
+standalone install at `~/.local/bin/uv`). Both places the plugin invokes the
+script — `Panel.qml`'s data-fetch `Process` and `bar.run()` for click
+actions — run it via `bash -lc`, i.e. a login shell, which is what resolves
+the mise shim. This was a real problem for the old Waybar module (which
+launched the script directly, with waybar's own restricted PATH) but isn't
+one here as long as the invocation stays behind `bash -lc`.
 
 ## Troubleshooting
 
-- **Module not showing**: Check that the script runs manually: `./calendar_agenda.py status --json --name YourName`
-- **No output**: Verify `gcalcli agenda` returns events
-- **Config changes not applying**: Restart Waybar (config changes require restart, CSS changes auto-reload)
-- **Silent failures**: Check waybar logs: `journalctl --user -b | grep waybar`
-- **uv not found at boot**: See [uv and Waybar's PATH](#uv-and-waybars-path) above.
+- **Widget not showing**: `omarchy plugin list` should show `de.heimbuerger.agenda` as
+  `enabled`. Check `journalctl --user -b | grep -i "de.heimbuerger.agenda\|omarchy-shell"`
+  for QML errors.
+- **Script errors**: run it manually: `./calendar_agenda.py events --name Alice`
+- **No output / empty agenda**: verify `gcalcli agenda` returns events
+- **Popup or click action doing nothing**: test the IPC target directly —
+  `qs -p /usr/share/omarchy/shell ipc call de.heimbuerger.agenda toggle`
+- **Config changes not applying**: plugin file edits hot-reload; a manifest
+  or layout change may need `omarchy-shell shell rescanPlugins`
 
 ## License
 
