@@ -33,6 +33,11 @@ Panel {
   // install is easy to notice (1-on-1 matching just never fires) instead
   // of silently matching against the wrong name.
   readonly property string myName: root.setting("name", "John Doe")
+  // Set via `omarchy bar set de.heimbuerger.agenda dayStartHour <0-23>`.
+  // Your "day" runs from this hour to this hour the next calendar day —
+  // e.g. at 1am with the default of 6, an 8am event today isn't shown yet
+  // (it belongs to the day starting at 6am, which hasn't arrived).
+  readonly property int dayStartHour: root.setting("dayStartHour", 6)
   readonly property int startingSoonMinutes: 5
   readonly property int refreshIntervalSeconds: 60
 
@@ -72,7 +77,10 @@ Panel {
   function colorForKind(kind) {
     switch (kind) {
       case "error": return root.bar ? root.bar.urgent : Color.urgent
-      case "in-meeting": return root.bar ? root.bar.urgent : Color.urgent
+      // Accent, not urgent: "in a meeting" is a normal, expected state, not
+      // an alarm — urgent/red is reserved for error so red always means
+      // "something's actually wrong."
+      case "in-meeting": return Color.accent
       case "starting-soon": return Color.accent
       case "has-next": return root.barForeground
       // "free"/"loading": deliberately the same plain foreground clock and
@@ -128,7 +136,7 @@ Panel {
 
   function proximityColor(kind) {
     switch (kind) {
-      case "current": return root.bar ? root.bar.urgent : Color.urgent
+      case "current": return Color.accent
       case "soon": return Color.accent
       case "past": return Qt.darker(root.barForeground, 2.0)
       case "allday": return Qt.darker(root.barForeground, 1.4)
@@ -150,6 +158,17 @@ Panel {
 
   function joinCurrentOrNext() {
     if (!root.bar) return
+    // The event (and its conference_uri) is already sitting in memory from
+    // this widget's own poll — joining it directly skips the ~1s gcalcli
+    // network round-trip the argument-less `open-meeting-window` would
+    // otherwise redo just to re-derive a URL we already have.
+    var event = root.currentEvent || root.nextEvent
+    if (event && event.conference_uri) {
+      joinUrl(event.conference_uri)
+      return
+    }
+    // No cached URL (e.g. a meeting with no conference link) — fall back
+    // to the script's own fresh lookup/overview-fallback logic.
     root.bar.run(Util.shellQuote(root.scriptPath) + " open-meeting-window")
   }
 
@@ -222,7 +241,8 @@ Panel {
 
   Process {
     id: agendaProc
-    command: ["bash", "-lc", Util.shellQuote(root.scriptPath) + " events --name " + Util.shellQuote(root.myName)]
+    command: ["bash", "-lc", Util.shellQuote(root.scriptPath) + " events --name " + Util.shellQuote(root.myName)
+      + " --day-start-hour " + root.dayStartHour]
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {

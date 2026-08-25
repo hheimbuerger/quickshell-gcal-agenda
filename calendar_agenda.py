@@ -12,14 +12,29 @@ import os
 import re
 import subprocess
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 
-START_OF_DAY = "00:00"
-END_OF_DAY = "23:59"
+DEFAULT_DAY_START_HOUR = 6
 MEET_OVERVIEW_URL = "https://meet.google.com"
 MEET_NEW_MEETING_URL = "https://meet.google.com/new"
 CHROMIUM_MEETING_CLASS = "chromium-meeting"
 CHROMIUM_MEETING_PROFILE_DIR = "~/.config/chromium-meeting-profile"
+
+
+def add_day_start_hour_arg(subparser: argparse.ArgumentParser) -> None:
+    subparser.add_argument(
+        "--day-start-hour",
+        type=int,
+        default=DEFAULT_DAY_START_HOUR,
+        choices=range(24),
+        metavar="[0-23]",
+        help=(
+            "Hour your 'day' starts at (default: %(default)s). Before this hour, "
+            "you're still considered in the previous day's window — e.g. with "
+            "the default of 6, an 8am event doesn't appear until 6am, not at "
+            "midnight."
+        ),
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -33,10 +48,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--name",
         help="Your name for 1-on-1 meeting title normalization (e.g., 'Alice'). If not specified, 1-on-1 renaming is disabled."
     )
+    add_day_start_hour_arg(events_parser)
 
-    subparsers.add_parser("next-meeting-url", help="Print the conference URL for the current or next upcoming meeting")
+    next_meeting_parser = subparsers.add_parser("next-meeting-url", help="Print the conference URL for the current or next upcoming meeting")
+    add_day_start_hour_arg(next_meeting_parser)
 
     open_meeting_parser = subparsers.add_parser("open-meeting-window", help="Open a meeting URL in a floating Chromium window")
+    add_day_start_hour_arg(open_meeting_parser)
     open_meeting_target = open_meeting_parser.add_mutually_exclusive_group()
     open_meeting_target.add_argument("--url", help="URL to open (default: current/next meeting's conference URL, fallback: meet.google.com)")
     open_meeting_target.add_argument(
@@ -51,12 +69,21 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def fetch_agenda() -> str | None:
+def day_bounds(now: datetime, day_start_hour: int) -> tuple[datetime, datetime]:
+    """The [start, end) window for 'today', where a day runs from day_start_hour
+    to day_start_hour the next calendar day rather than midnight to midnight.
+    Before day_start_hour, `now` is still within the *previous* day's window."""
+    today_start = now.replace(hour=day_start_hour, minute=0, second=0, microsecond=0)
+    start = today_start if now >= today_start else today_start - timedelta(days=1)
+    return start, start + timedelta(days=1)
+
+
+def fetch_agenda(start: datetime, end: datetime) -> str | None:
     try:
         result = subprocess.run(
             [
                 "gcalcli", "agenda", "--tsv", "--nodeclined", "--military",
-                START_OF_DAY, END_OF_DAY, "--details", "all",
+                start.strftime("%Y-%m-%d %H:%M"), end.strftime("%Y-%m-%d %H:%M"), "--details", "all",
             ],
             capture_output=True,
             text=True,
@@ -249,7 +276,16 @@ def main(argv: list[str] | None = None):
     args = parser.parse_args(argv)
 
     now = datetime.now()
-    tsv_text = fetch_agenda()
+
+    # --new/--overview/--url open a fixed or caller-supplied URL — no
+    # calendar data needed, so skip the ~1s gcalcli network round-trip
+    # entirely rather than fetching an agenda nothing will use.
+    if args.command == "open-meeting-window" and (args.new_meeting or args.overview or args.url is not None):
+        cmd_open_meeting_window([], now, url=args.url, new_meeting=args.new_meeting, overview=args.overview)
+        return
+
+    start, end = day_bounds(now, args.day_start_hour)
+    tsv_text = fetch_agenda(start, end)
 
     if tsv_text is None:
         if args.command == "events":

@@ -13,9 +13,10 @@
     "category": "Time",
     "allowMultiple": false,
     "defaultSection": "center",
-    "defaults": { "name": "John Doe" },
+    "defaults": { "name": "John Doe", "dayStartHour": 6 },
     "schema": [
-      { "key": "name", "type": "string", "label": "Your name (for 1-on-1 title matching, e.g. \"Alice / <name>\")" }
+      { "key": "name", "type": "string", "label": "Your name (for 1-on-1 title matching, e.g. \"Alice / <name>\")" },
+      { "key": "dayStartHour", "type": "integer", "label": "Day start hour", "min": 0, "max": 23 }
     ]
   }
 }

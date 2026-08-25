@@ -86,13 +86,25 @@ See `PLUGIN-SPEC.md` for the full design rationale and requirements.
    stored inline on the widget's entry in `~/.config/omarchy/shell.json` —
    not a value to hand-edit in QML.
 
+6. (Optional) Change what hour your "day" starts at — default is 6am, so
+   e.g. at 1am you're still considered in the previous day's window (an
+   8am event doesn't show until 6am actually arrives, not at midnight):
+   ```bash
+   omarchy bar set de.heimbuerger.agenda dayStartHour 4
+   ```
+
 ## Subcommands
 
 | Command | Description |
 |---------|-------------|
-| `events [--name NAME]` | Print today's full agenda (past, current, and future events) as JSON. This is what the plugin polls. Always JSON — there's no `--json` flag. |
-| `next-meeting-url` | Print the conference URL of the current or next meeting |
-| `open-meeting-window [--url URL \| --new \| --overview]` | Open a meeting in a floating Chromium window: `--url` for a specific link, `--new` for an instant ad-hoc meeting, `--overview` for the provider's overview screen, or omit all three to use the current/next meeting's URL (falls back to the overview screen) |
+| `events [--name NAME] [--day-start-hour H]` | Print today's full agenda (past, current, and future events) as JSON. This is what the plugin polls. Always JSON — there's no `--json` flag. |
+| `next-meeting-url [--day-start-hour H]` | Print the conference URL of the current or next meeting |
+| `open-meeting-window [--url URL \| --new \| --overview] [--day-start-hour H]` | Open a meeting in a floating Chromium window: `--url` for a specific link, `--new` for an instant ad-hoc meeting, `--overview` for the provider's overview screen, or omit all three to use the current/next meeting's URL (falls back to the overview screen). `--new`/`--overview`/`--url` skip the calendar fetch entirely — they don't need it. |
+
+`--day-start-hour` (default `6`, all three subcommands) defines the
+day-boundary window `fetch_agenda()` requests from `gcalcli`: `[H:00 today
+or yesterday, H:00 the day after that)`, whichever one `now` currently
+falls inside.
 
 ## The plugin (`manifest.json`, `BarWidget.qml`, `Panel.qml`)
 

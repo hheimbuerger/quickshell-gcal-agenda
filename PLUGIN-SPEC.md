@@ -228,11 +228,16 @@ work is emitting it, not obtaining it.
 
   | State | Condition | Suggested token |
   |---|---|---|
-  | `in-meeting` | `now` within a timed event | `Color.urgent` / `bar.urgent` |
-  | `starting-soon` | next starts within N min | `Color.accent`, or urgent |
+  | `in-meeting` | `now` within a timed event | `Color.accent` |
+  | `starting-soon` | next starts within N min | `Color.accent` |
   | `has-next` | a later timed event exists | `Color.foreground` |
   | `free` | neither | `Color.muted` |
   | `error` | script failed | `Color.urgent` |
+
+  (Post-implementation: `in-meeting` was originally spec'd as `urgent`/red,
+  same as `error` — but that reads as "something's wrong" for what's really
+  just a normal, expected state. `urgent` is now reserved for `error` alone;
+  `in-meeting` uses `accent` instead, same as `starting-soon`.)
 
   The old palette (`#f38ba8` / `#fab387` / `#f9e2af`) is **not** to be carried
   over; theme tokens follow theme switches automatically, which the CSS never did.

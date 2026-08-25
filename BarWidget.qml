@@ -103,12 +103,36 @@ BarWidget {
     tooltipText: ""
 
     onPressed: function(b) {
-      if (b === Qt.RightButton) root.togglePanel()
-      else if (b === Qt.MiddleButton) root.broadcast("refresh")
+      if (b === Qt.RightButton) {
+        // The popup opening instantly IS the feedback — no flash needed.
+        root.togglePanel()
+        return
+      }
+      clickFlash.opacity = 0.35
+      flashResetTimer.restart()
+      if (b === Qt.MiddleButton) root.broadcast("refresh")
       // Left click only joins when there's actually something to join —
-      // "No more meetings" isn't a button to meet.google.com, and right
-      // click already owns opening the popup.
+      // "No more meetings" isn't a button to meet.google.com.
       else if (root.panel && root.panel.hasJoinTarget) root.joinCurrentOrNext()
+    }
+
+    // Immediate click confirmation for the actions with no other visible
+    // response — join (opens Chrome, with no Quickshell-side UI change at
+    // all) and refresh. bar.run() is fire-and-forget, so this is the only
+    // feedback those clicks get. Flash on, then ease back off.
+    Rectangle {
+      id: clickFlash
+      anchors.fill: parent
+      radius: Style.cornerRadius
+      color: Color.accent
+      opacity: 0
+      Behavior on opacity { NumberAnimation { duration: 520; easing.type: Easing.OutCubic } }
+    }
+
+    Timer {
+      id: flashResetTimer
+      interval: 60
+      onTriggered: clickFlash.opacity = 0
     }
 
     // Vertical bars are 28px wide — too narrow for a title-plus-countdown

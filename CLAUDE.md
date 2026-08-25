@@ -13,11 +13,28 @@ from (`AG-n` IDs referenced below trace back to it).
 ## Architecture
 
 - **Data (`calendar_agenda.py`)**: single-file, stdlib-only Python (no deps
-  beyond `gcalcli` on PATH). Fetches `gcalcli agenda --tsv --nodeclined
-  --military "00:00" "23:59" --details all` (full day, not just from `now`
-  — the popup needs to show already-ended meetings, `AG-D1`), parses,
-  normalizes 1-on-1 titles, and picks current/next. Independently runnable
-  from a terminal.
+  beyond `gcalcli` on PATH). Fetches the whole "day" window from `gcalcli`
+  (not just from `now` — the popup needs to show already-ended meetings,
+  `AG-D1`), parses, normalizes 1-on-1 titles, and picks current/next.
+  Independently runnable from a terminal.
+- **Day boundary**: a "day" is `[dayStartHour:00, dayStartHour:00 next
+  calendar day)` — `day_bounds()` picks whichever such window `now` falls
+  in, default `dayStartHour=6`, not midnight-to-midnight. So at 1am you're
+  still in yesterday's window; an 8am event doesn't appear until 6am
+  actually arrives. Configurable per `--day-start-hour` (script) /
+  `dayStartHour` (plugin setting, see README.md).
+- **gcalcli is the expensive part.** `fetch_agenda()`'s network round-trip
+  measured ~1s (vs. ~80ms for `uv`/Python startup) — that's the real cost
+  of any code path that calls it, not `uv` or Python. Two things route
+  around this: `open-meeting-window --new`/`--overview`/`--url` skip
+  `fetch_agenda()` in `main()` entirely (they don't need calendar data),
+  and `Panel.qml`'s `joinCurrentOrNext()` joins `currentEvent`/`nextEvent`'s
+  already-polled `conference_uri` directly via `--url` instead of shelling
+  out to the argument-less `open-meeting-window`, which would otherwise
+  redo the fetch just to re-derive a URL already sitting in memory. Falls
+  back to the argument-less path only when the cached event has no
+  `conference_uri`. Don't reintroduce an unconditional fetch on the click
+  path — that's the latency this was built to avoid.
 - **Presentation (QML)**: `Panel.qml` polls `calendar_agenda.py events
   --name <configured name>` every 60s via `Quickshell.Io.Process` and owns all display
   state (colors, countdown, popup). `BarWidget.qml` is a thin shell that
