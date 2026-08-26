@@ -9,8 +9,8 @@ import qs.Ui
 // split clock/weather use between their BarWidget.qml shell and Panel.qml.
 Panel {
   id: root
-  moduleName: "de.heimbuerger.agenda"
-  ipcTarget: "de.heimbuerger.agenda"
+  moduleName: "de.heimbuerger.upnext"
+  ipcTarget: "de.heimbuerger.upnext"
   manageIpc: false
 
   property var anchorItem: null
@@ -27,13 +27,13 @@ Panel {
   }
 
   readonly property string scriptPath: urlToPath(Qt.resolvedUrl("calendar_agenda.py"))
-  // Set via `omarchy bar set de.heimbuerger.agenda name <Name>` (see
+  // Set via `omarchy bar set de.heimbuerger.upnext name <Name>` (see
   // README.md § Installation) — not a value to hand-edit here. Defaults to
   // an obvious placeholder rather than a real name, so an unconfigured
   // install is easy to notice (1-on-1 matching just never fires) instead
   // of silently matching against the wrong name.
   readonly property string myName: root.setting("name", "John Doe")
-  // Set via `omarchy bar set de.heimbuerger.agenda dayStartHour <0-23>`.
+  // Set via `omarchy bar set de.heimbuerger.upnext dayStartHour <0-23>`.
   // Your "day" runs from this hour to this hour the next calendar day —
   // e.g. at 1am with the default of 6, an 8am event today isn't shown yet
   // (it belongs to the day starting at 6am, which hasn't arrived).

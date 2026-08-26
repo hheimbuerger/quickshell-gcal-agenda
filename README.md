@@ -1,4 +1,4 @@
-# calendar-agenda (de.heimbuerger.agenda)
+# upnext (de.heimbuerger.upnext)
 
 An Omarchy 4 (Quickshell) bar-widget plugin that shows your Google Calendar
 agenda: current/next meeting on the bar, with a right-click popup listing
@@ -46,7 +46,7 @@ See `PLUGIN-SPEC.md` for the full design rationale and requirements.
 1. Clone this repository somewhere permanent — the checkout itself becomes
    the plugin source, so avoid moving it later without re-symlinking:
    ```bash
-   git clone <repo-url> /path/to/calendar-agenda
+   git clone <repo-url> /path/to/upnext
    ```
 
 2. Install `uv` via mise (see [uv and the login-shell PATH](#uv-and-the-login-shell-path)):
@@ -61,10 +61,10 @@ See `PLUGIN-SPEC.md` for the full design rationale and requirements.
 
 4. Symlink the repo into Omarchy's plugin directory and enable it:
    ```bash
-   ln -s /path/to/calendar-agenda ~/.config/omarchy/plugins/de.heimbuerger.agenda
+   ln -s /path/to/upnext ~/.config/omarchy/plugins/de.heimbuerger.upnext
    omarchy-shell shell rescanPlugins
-   omarchy plugin enable de.heimbuerger.agenda
-   omarchy bar move de.heimbuerger.agenda --section center
+   omarchy plugin enable de.heimbuerger.upnext
+   omarchy bar move de.heimbuerger.upnext --section center
    ```
 
    `Panel.qml` finds `calendar_agenda.py` itself (`Qt.resolvedUrl` against
@@ -99,7 +99,7 @@ See `PLUGIN-SPEC.md` for the full design rationale and requirements.
    defaults to the placeholder `John Doe`, which matches nothing on
    purpose:
    ```bash
-   omarchy bar set de.heimbuerger.agenda name YourName
+   omarchy bar set de.heimbuerger.upnext name YourName
    ```
    This is a real plugin setting (`manifest.json`'s `barWidget.schema`),
    stored inline on the widget's entry in `~/.config/omarchy/shell.json` —
@@ -109,7 +109,7 @@ See `PLUGIN-SPEC.md` for the full design rationale and requirements.
    e.g. at 1am you're still considered in the previous day's window (an
    8am event doesn't show until 6am actually arrives, not at midnight):
    ```bash
-   omarchy bar set de.heimbuerger.agenda dayStartHour 4
+   omarchy bar set de.heimbuerger.upnext dayStartHour 4
    ```
 
 ## Subcommands
@@ -171,13 +171,13 @@ one here as long as the invocation stays behind `bash -lc`.
 
 ## Troubleshooting
 
-- **Widget not showing**: `omarchy plugin list` should show `de.heimbuerger.agenda` as
-  `enabled`. Check `journalctl --user -b | grep -i "de.heimbuerger.agenda\|omarchy-shell"`
+- **Widget not showing**: `omarchy plugin list` should show `de.heimbuerger.upnext` as
+  `enabled`. Check `journalctl --user -b | grep -i "de.heimbuerger.upnext\|omarchy-shell"`
   for QML errors.
 - **Script errors**: run it manually: `./calendar_agenda.py events --name Alice`
 - **No output / empty agenda**: verify `gcalcli agenda` returns events
 - **Popup or click action doing nothing**: test the IPC target directly —
-  `qs -p /usr/share/omarchy/shell ipc call de.heimbuerger.agenda toggle`
+  `qs -p /usr/share/omarchy/shell ipc call de.heimbuerger.upnext toggle`
 - **QML/Python edits not applying**: don't trust `rescanPlugins` for this —
   it's affected by an upstream stale-component-cache bug (see
   Installation § step 4). Use `omarchy restart shell`.

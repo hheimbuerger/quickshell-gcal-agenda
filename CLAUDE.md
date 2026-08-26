@@ -1,10 +1,10 @@
-# calendar-agenda (de.heimbuerger.agenda)
+# upnext (de.heimbuerger.upnext)
 
 An Omarchy 4 (Quickshell) bar-widget plugin. `calendar_agenda.py` fetches
 and parses the Google Calendar agenda via `gcalcli`; `manifest.json` +
 `BarWidget.qml` + `Panel.qml` render it on the bar and in a day-agenda
 popup. This directory *is* the plugin source — it's symlinked from
-`~/.config/omarchy/plugins/de.heimbuerger.agenda` (see README.md § Installation), not
+`~/.config/omarchy/plugins/de.heimbuerger.upnext` (see README.md § Installation), not
 copied there.
 
 See `PLUGIN-SPEC.md` for the full requirements/design doc this was built
