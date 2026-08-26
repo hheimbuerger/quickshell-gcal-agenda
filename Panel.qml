@@ -38,8 +38,12 @@ Panel {
   // e.g. at 1am with the default of 6, an 8am event today isn't shown yet
   // (it belongs to the day starting at 6am, which hasn't arrived).
   readonly property int dayStartHour: root.setting("dayStartHour", 6)
-  readonly property int startingSoonMinutes: 5
+  // Window (in minutes before start) over which an upcoming event's color
+  // ramps from plain foreground to urgent red — see upcomingColor().
+  readonly property int gradientWindowMinutes: 30
   readonly property int refreshIntervalSeconds: 60
+  // How a chromium-meeting window's presence is polled (see meetingWindowOpen).
+  readonly property int meetingWindowPollSeconds: 10
 
   // ---- Data. `eventsData` only ever gets replaced by a successful fetch —
   //      a script-reported error (AG-D5) sets `fetchError` but leaves the
@@ -65,23 +69,37 @@ Panel {
   readonly property var nextEvent: root.loaded ? findEvent(root.eventsData.next) : null
   readonly property bool hasJoinTarget: !!root.currentEvent || !!root.nextEvent
 
-  readonly property bool startingSoon: !!nextEvent
-    && ((new Date(nextEvent.start) - root.lastTick) / 60000) <= root.startingSoonMinutes
+  readonly property color urgentColor: root.bar ? root.bar.urgent : Color.urgent
+
+  function lerpColor(a, b, t) {
+    var ct = Math.max(0, Math.min(1, t))
+    return Qt.rgba(a.r + (b.r - a.r) * ct, a.g + (b.g - a.g) * ct, a.b + (b.b - a.b) * ct, a.a + (b.a - a.a) * ct)
+  }
+
+  // Color for an event that hasn't started yet: plain foreground outside
+  // gradientWindowMinutes, ramping smoothly to urgent red as start nears —
+  // a continuous gradient rather than a hard threshold flip, so the bar
+  // doesn't jump straight to alarm-red the instant a cutoff is crossed.
+  function upcomingColor(minutesUntilStart) {
+    if (minutesUntilStart >= root.gradientWindowMinutes) return root.barForeground
+    return lerpColor(root.barForeground, root.urgentColor, 1 - (minutesUntilStart / root.gradientWindowMinutes))
+  }
+
+  // Color for an event that's currently in progress: urgent red until a
+  // chromium-meeting window is actually open (you might be late — click to
+  // join), then muted once it is (handled, no action needed). Reaching now
+  // urgent this way is the gradient's natural endpoint at minutesUntil=0.
+  readonly property color inMeetingColor: root.meetingWindowOpen ? Color.muted : root.urgentColor
 
   readonly property string stateName: !root.loaded ? "loading"
     : root.hasError ? "error"
     : root.currentEvent ? "in-meeting"
-    : root.startingSoon ? "starting-soon"
     : root.nextEvent ? "has-next" : "free"
 
   function colorForKind(kind) {
     switch (kind) {
-      case "error": return root.bar ? root.bar.urgent : Color.urgent
-      // Accent, not urgent: "in a meeting" is a normal, expected state, not
-      // an alarm — urgent/red is reserved for error so red always means
-      // "something's actually wrong."
-      case "in-meeting": return Color.accent
-      case "starting-soon": return Color.accent
+      case "error": return root.urgentColor
+      case "in-meeting": return root.inMeetingColor
       case "has-next": return root.barForeground
       // "free"/"loading": deliberately the same plain foreground clock and
       // weather use for their normal text, not a dimmed/muted tone — the
@@ -90,7 +108,11 @@ Panel {
     }
   }
 
-  readonly property color stateColor: colorForKind(stateName)
+  readonly property color stateColor: !root.loaded ? root.barForeground
+    : root.hasError ? root.urgentColor
+    : root.currentEvent ? root.inMeetingColor
+    : root.nextEvent ? root.upcomingColor(Math.max(0, Math.round((new Date(root.nextEvent.start) - root.lastTick) / 60000)))
+    : root.barForeground
 
   function formatUntil(mins) {
     // Always HH:MMh, never just "37h" — the whole point of this format
@@ -108,14 +130,14 @@ Panel {
     var segs = []
     if (root.currentEvent) {
       var remaining = Math.max(0, Math.round((new Date(root.currentEvent.end) - root.lastTick) / 60000))
-      segs.push({ title: root.currentEvent.title, bracket: remaining + "m remaining", color: colorForKind("in-meeting") })
+      segs.push({ title: root.currentEvent.title, bracket: remaining + "m remaining", color: root.inMeetingColor })
     }
     if (root.nextEvent) {
       var until = Math.max(0, Math.round((new Date(root.nextEvent.start) - root.lastTick) / 60000))
       segs.push({
         title: root.nextEvent.title,
         bracket: "in " + formatUntil(until),
-        color: colorForKind(root.startingSoon ? "starting-soon" : "has-next")
+        color: root.upcomingColor(until)
       })
     }
     if (segs.length === 0) segs.push({ title: "No more meetings", bracket: "", color: colorForKind("free") })
@@ -123,23 +145,24 @@ Panel {
     return segs
   }
 
-  // ---- Popup proximity coloring (AG-9).
+  // ---- Popup proximity coloring (AG-9). Mirrors the bar label's gradient/
+  //      in-meeting logic so a row looks the same whether you're reading it
+  //      off the bar or the popup.
   function proximityKind(event) {
     if (event.all_day) return "allday"
     var start = new Date(event.start)
     var end = new Date(event.end)
     if (root.lastTick >= start && root.lastTick < end) return "current"
     if (end <= root.lastTick) return "past"
-    if ((start - root.lastTick) / 60000 <= root.startingSoonMinutes) return "soon"
-    return "later"
+    return "upcoming"
   }
 
-  function proximityColor(kind) {
+  function proximityColor(event, kind) {
     switch (kind) {
-      case "current": return Color.accent
-      case "soon": return Color.accent
+      case "current": return root.inMeetingColor
       case "past": return Qt.darker(root.barForeground, 2.0)
       case "allday": return Qt.darker(root.barForeground, 1.4)
+      case "upcoming": return root.upcomingColor((new Date(event.start) - root.lastTick) / 60000)
       default: return root.barForeground
     }
   }
@@ -286,6 +309,28 @@ Panel {
     onTriggered: root.lastTick = new Date()
   }
 
+  // ---- "Are you actually in the meeting" signal for inMeetingColor:
+  //      whether a chromium-meeting-classed window currently exists. This is
+  //      a window-manager fact, not calendar data, so it's polled directly
+  //      here rather than routed through calendar_agenda.py — and it covers
+  //      joining any way (bar click, popup row, or the pinned Meet-overview
+  //      row), not just clicks this widget itself triggered.
+  property bool meetingWindowOpen: false
+
+  Process {
+    id: meetingWindowProc
+    command: ["bash", "-lc", "hyprctl clients -j | jq -e 'any(.[]; .class==\"chromium-meeting\")' >/dev/null 2>&1"]
+    onExited: function(exitCode) { root.meetingWindowOpen = exitCode === 0 }
+  }
+
+  Timer {
+    interval: root.meetingWindowPollSeconds * 1000
+    running: true
+    repeat: true
+    triggeredOnStart: true
+    onTriggered: if (!meetingWindowProc.running) meetingWindowProc.running = true
+  }
+
   KeyboardPanel {
     id: panel
     anchorItem: root.anchorItem
@@ -354,7 +399,7 @@ Panel {
               height: rowContent.implicitHeight + Style.space(10)
               radius: Style.cornerRadius
               readonly property string kind: root.proximityKind(modelData)
-              readonly property color kindColor: root.proximityColor(kind)
+              readonly property color kindColor: root.proximityColor(modelData, kind)
               readonly property bool joinable: !!modelData.conference_uri
               color: rowMouse.containsMouse && joinable
                 ? Style.hoverFillFor(root.barForeground, Color.accent)

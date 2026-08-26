@@ -16,10 +16,15 @@ See `PLUGIN-SPEC.md` for the full design rationale and requirements.
 
 - Bar label: current meeting with time remaining, next meeting with time
   until start, colored by state from the active Omarchy theme (never
-  hardcoded hex — recolors live on `omarchy theme set`).
+  hardcoded hex — recolors live on `omarchy theme set`). An upcoming
+  meeting's color ramps smoothly from plain to urgent red over its last 30
+  minutes; once it starts, it stays urgent red until a meeting window is
+  actually detected open, at which point it turns muted/calm — so red
+  specifically means "you might be late," not just "the clock hit zero."
 - Right-click popup: every event of the day, including ones that already
   ended (so a meeting that's running long stays joinable), color-coded by
-  proximity, with a one-click join for any row that has a conference link.
+  the same proximity model as the bar label, with a one-click join for any
+  row that has a conference link.
 - Two pinned popup rows not tied to any calendar event: "Start a new
   meeting" (an instant ad-hoc call) and "Open Meet" (the provider's
   overview screen — recent meetings, join by code).
@@ -69,12 +74,26 @@ See `PLUGIN-SPEC.md` for the full design rationale and requirements.
    Editing a `.qml` file here does **not** hot-reload on save the way it
    would for a plugin copied directly into `~/.config/omarchy/plugins/`:
    the shell's file watcher (`inotifywait -r` on the plugins dir) doesn't
-   follow the symlink into this repo. After editing, run:
+   follow the symlink into this repo. `omarchy-shell shell rescanPlugins`
+   is the documented way to force a reload, but it does not reliably
+   apply plugin QML edits — this is a confirmed upstream bug, not a wrong
+   command: `shell.qml`'s reload path guards a component-cache clear with
+   `typeof Qt.clearComponentCache === "function"`, but that method is
+   C++-only and was never exposed to QML, so the guard is always false and
+   Qt just hands back the old cached component for the file's (unchanged)
+   URL. Filed as
+   [basecamp/omarchy#6981](https://github.com/basecamp/omarchy/issues/6981),
+   independently reproduced in
+   [#8202](https://github.com/basecamp/omarchy/issues/8202) with the same
+   conclusion. There's also a related report of the hot-reload path
+   causing actual Quickshell crashes
+   ([#7362](https://github.com/basecamp/omarchy/issues/7362)) — a further
+   reason not to lean on it. After any edit here, use:
    ```bash
-   omarchy-shell shell rescanPlugins
+   omarchy restart shell
    ```
-   to pick the change up (confirmed live — a plain save does nothing, this
-   command does).
+   which reliably works, and verify behaviorally rather than trusting a
+   clean `journalctl` — a stale reload logs nothing wrong either.
 
 5. Set your name for 1-on-1 title matching (`"Alice / <name>"`) — it
    defaults to the placeholder `John Doe`, which matches nothing on
@@ -159,8 +178,9 @@ one here as long as the invocation stays behind `bash -lc`.
 - **No output / empty agenda**: verify `gcalcli agenda` returns events
 - **Popup or click action doing nothing**: test the IPC target directly —
   `qs -p /usr/share/omarchy/shell ipc call de.heimbuerger.agenda toggle`
-- **Config changes not applying**: plugin file edits hot-reload; a manifest
-  or layout change may need `omarchy-shell shell rescanPlugins`
+- **QML/Python edits not applying**: don't trust `rescanPlugins` for this —
+  it's affected by an upstream stale-component-cache bug (see
+  Installation § step 4). Use `omarchy restart shell`.
 
 ## License
 

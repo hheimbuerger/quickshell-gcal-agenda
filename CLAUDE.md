@@ -118,6 +118,51 @@ knowledge, matching the same "Python owns calendar truth" boundary as
 everything else in this file. If you add another QML action that needs a
 fixed URL, add a flag here rather than hardcoding the URL in QML.
 
+## Bar/popup color model
+
+`Panel.qml` colors current/next/agenda-row text from a small state machine,
+all in `colorForKind`/`upcomingColor`/`inMeetingColor`/`proximityColor` —
+deliberately built around only the four theme tokens that actually exist
+(`foreground`, `accent`, `urgent`, `muted` — see `Commons/Color.qml`, there's
+no dedicated "success"/"active" token):
+
+- **Not yet started**, more than `gradientWindowMinutes` (30) out: plain
+  `barForeground`.
+- **Not yet started**, inside that window: a continuous `lerpColor` ramp
+  from `barForeground` to `urgent`, *not* a threshold flip — this replaced
+  an earlier hard "starting-soon" cutoff (5 min, flips straight to a fixed
+  color) specifically because a sudden color jump reads worse than a
+  gradual one.
+- **In progress, not joined**: solid `urgent` — the gradient's natural
+  endpoint at zero-minutes-until-start. This is deliberately alarming: the
+  event has started and you have no evidence you're in it, so "you might be
+  late" is the correct message.
+- **In progress, joined** (`meetingWindowOpen` — see below): `Color.muted`
+  — deliberately the *least* attention-grabbing tone, matching the "free"
+  philosophy below: once you're actually in the meeting there's nothing
+  left to act on.
+- **Error**: solid `urgent`, unconditionally (overrides everything else —
+  see `stateColor`'s priority order).
+
+`urgent` is reused for both "error" and "in-progress-unjoined" on purpose —
+both mean "you should look at this now." What it must *not* be reused for
+is plain "you're in a meeting" with no further signal, which is what this
+model replaced (see the git history around 2026-08-25 if you need the
+before/after reasoning) — that read as an alarm for a normal state.
+
+**`meetingWindowOpen`**: a `Timer`+`Process` in `Panel.qml` polls (every
+`meetingWindowPollSeconds`, 10s) whether a `chromium-meeting`-classed window
+currently exists, via `hyprctl clients -j | jq -e 'any(.[]; .class==...)'`.
+This is a window-manager fact, not calendar data, so it's polled directly
+here rather than routed through `calendar_agenda.py` (which stays scoped to
+calendar truth). It's a deliberately simple proxy for "are you in the
+meeting" — window existence, not tab URL or any per-event click tracking —
+chosen specifically because it also catches joining a meeting any other way
+(the popup's own agenda rows, the pinned "Open Meet" row), not just a join
+click this widget itself triggered. It does not disambiguate *which*
+calendar event you're in if there are overlapping meetings; that's an
+accepted approximation, not a gap to fix.
+
 ## QML notes for future changes
 
 - `Panel.qml` never lets a failed/malformed poll overwrite `eventsData` —
@@ -132,3 +177,28 @@ fixed URL, add a flag here rather than hardcoding the URL in QML.
 - Vertical bars (28px) show a single state-colored calendar glyph instead
   of the text label (`AG-7`) — there's no vertical multi-line text layout
   here the way `omarchy.clock` has one.
+- **`omarchy-shell shell rescanPlugins` does not reliably apply plugin QML
+  edits — this is a confirmed upstream bug, not a wrong command.**
+  `shell.qml`'s `finishPluginReload()` guards a cache-clear with
+  `if (typeof Qt.clearComponentCache === "function")` — but
+  `Qt.clearComponentCache` is a C++-only `QQmlEngine` method never exposed
+  to QML's `Qt` object, so `typeof` is always `"undefined"` and the clear
+  silently never runs. `Qt.createComponent(url)` then hands back Qt's
+  URL-keyed (not mtime-invalidated) cached component for an unchanged file
+  path, so `rescanPlugins` re-registers stale bytecode even though it walks
+  the plugin directories again. Filed upstream as
+  [basecamp/omarchy#6981](https://github.com/basecamp/omarchy/issues/6981),
+  independently reproduced in
+  [#8202](https://github.com/basecamp/omarchy/issues/8202) (same root
+  cause, same conclusion: only `omarchy restart shell` picks up the
+  change). See also
+  [#7362](https://github.com/basecamp/omarchy/issues/7362) — repeated
+  hot-reload attempts have reportedly caused actual Quickshell heap
+  corruption/crashes, a further reason to prefer a clean restart over
+  leaning on `rescanPlugins` during development, not just a staleness
+  concern. Confirmed directly against this plugin too: a newly-added
+  `Timer` silently never fired under `rescanPlugins` (no error anywhere in
+  `journalctl`), while a *file-write debug probe* proved it fired
+  immediately after `omarchy restart shell`. After any plugin QML edit, use
+  a full restart and verify behaviorally (don't trust a clean journal as
+  proof).

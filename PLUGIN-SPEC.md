@@ -226,18 +226,23 @@ work is emitting it, not obtaining it.
 - **`AG-3` (MUST)** Colour the label by state, from theme tokens — never
   hardcoded hex. The four states from `style.css` map as:
 
-  | State | Condition | Suggested token |
+  | State | Condition | Token |
   |---|---|---|
-  | `in-meeting` | `now` within a timed event | `Color.accent` |
-  | `starting-soon` | next starts within N min | `Color.accent` |
-  | `has-next` | a later timed event exists | `Color.foreground` |
-  | `free` | neither | `Color.muted` |
+  | upcoming, far out | `now` more than 30 min before start | `Color.foreground` |
+  | upcoming, close | within 30 min of start | continuous gradient, `foreground` → `urgent` |
+  | `in-meeting`, unjoined | `now` within a timed event, no meeting window detected | `Color.urgent` |
+  | `in-meeting`, joined | `now` within a timed event, a `chromium-meeting` window is open | `Color.muted` |
+  | `free` | neither | `Color.foreground` |
   | `error` | script failed | `Color.urgent` |
 
-  (Post-implementation: `in-meeting` was originally spec'd as `urgent`/red,
-  same as `error` — but that reads as "something's wrong" for what's really
-  just a normal, expected state. `urgent` is now reserved for `error` alone;
-  `in-meeting` uses `accent` instead, same as `starting-soon`.)
+  (Post-implementation, twice over: `in-meeting` was originally spec'd as
+  flat `urgent`/red, same as `error` — confusing, since that reads as
+  "something's wrong" for a normal state. A first pass moved it to
+  `accent`, but that couldn't distinguish "you're late" from "you're
+  already in it." The final model replaces the flat states and the old
+  `starting-soon` threshold with a continuous time-based gradient, and
+  makes `urgent` conditional on whether a meeting window is actually
+  detected open — see `CLAUDE.md` § Bar/popup color model.)
 
   The old palette (`#f38ba8` / `#fab387` / `#f9e2af`) is **not** to be carried
   over; theme tokens follow theme switches automatically, which the CSS never did.
@@ -409,15 +414,20 @@ namespaced groups `Color.bar.*`, `Color.popups.*`, `Color.tooltip.*`.
 ### Install and iterate
 
 ```bash
-omarchy-shell shell rescanPlugins      # re-walk plugin dirs, hot-reload code
+omarchy-shell shell rescanPlugins      # first-time discovery of a new plugin dir
 omarchy plugin enable de.heimbuerger.agenda        # plugins land DISABLED after install
 omarchy plugin list                    # ids + enabled state
 omarchy bar move de.heimbuerger.agenda --section center
-omarchy restart shell                  # only if hot reload fails
+omarchy restart shell                  # use this after every subsequent edit
 ```
 
-Saving any file under `~/.config/omarchy/plugins/` reloads plugin code
-automatically. That is a materially better loop than `killall waybar`.
+Saving any file under `~/.config/omarchy/plugins/` is *supposed* to reload
+plugin code automatically, and initial discovery of a newly-added plugin
+directory via `rescanPlugins` does work — but reloading *edited* code
+through either path doesn't reliably work right now (confirmed upstream
+bug, not specific to this repo — see `D-1`-adjacent note below and
+README.md § step 4). Budget for a full `omarchy restart shell` after every
+edit rather than expecting the hot-reload loop to just work.
 
 Layout and per-widget settings persist to `~/.config/omarchy/shell.json`, which
 hot-reloads on save. Settings are **inline on the layout entry** — no
@@ -447,8 +457,12 @@ sub-object, no separate file, no merge layers:
   discovery. **Caveat found in practice**: the live-reload watcher
   (`inotifywait -r` on the plugins dir) does *not* follow the symlink, so
   editing a file here doesn't hot-reload the way editing a plugin copied
-  directly into `~/.config/omarchy/plugins/` would. `omarchy-shell shell
-  rescanPlugins` after every edit is the workaround — see README.md.
+  directly into `~/.config/omarchy/plugins/` would — and that copied-in
+  path doesn't actually reliably hot-reload either: `omarchy-shell shell
+  rescanPlugins` is affected by a confirmed upstream stale-component-cache
+  bug (`Qt.clearComponentCache` isn't real in QML — see README.md § step 4
+  and `basecamp/omarchy#6981`/`#8202`). `omarchy restart shell` after every
+  edit is the actual workaround, not `rescanPlugins`.
 
 - **`D-2` — click bindings. RESOLVED: left = join, right = popup.**
   `AG-13`'s original proposal (left = popup) would have broken the existing
