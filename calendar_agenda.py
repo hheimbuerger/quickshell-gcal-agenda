@@ -158,6 +158,21 @@ def select_current_and_upcoming(timed_events: list[dict], now: datetime) -> tupl
     return current, upcoming
 
 
+def filter_to_window(events: list[dict], window_date: str) -> list[dict]:
+    """Drop all-day events that don't cover window_date ("%Y-%m-%d", the calendar
+    date this day-window's own 'today' refers to per day_bounds()). gcalcli's own
+    agenda query treats an all-day event's start as local midnight and only
+    excludes it once that midnight is >= the query's end time -- since our window
+    end is day_start_hour *tomorrow* (not midnight), tomorrow's all-day events
+    (e.g. a next-day working-location marker) slip through gcalcli's own filter
+    and have to be dropped here instead. Timed events are unaffected; gcalcli's
+    timeMin/timeMax already bound those correctly."""
+    return [
+        e for e in events
+        if not e["all_day"] or (e["start_date"] <= window_date < e["end_date"])
+    ]
+
+
 def resolved_conference_uri(event: dict) -> str | None:
     return event.get("conference_uri") or event.get("hangout_link") or None
 
@@ -294,6 +309,7 @@ def main(argv: list[str] | None = None):
         sys.exit(1)
 
     events = parse_agenda(tsv_text)
+    events = filter_to_window(events, start.strftime("%Y-%m-%d"))
 
     match args.command:
         case "events":

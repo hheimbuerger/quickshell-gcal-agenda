@@ -80,9 +80,14 @@ Panel {
   // gradientWindowMinutes, ramping smoothly to urgent red as start nears —
   // a continuous gradient rather than a hard threshold flip, so the bar
   // doesn't jump straight to alarm-red the instant a cutoff is crossed.
+  // The ramp is eased (t^4, not linear) so most of gradientWindowMinutes
+  // stays a faint reddish tint and the visible ramp concentrates into
+  // roughly the last 10 minutes before start.
   function upcomingColor(minutesUntilStart) {
     if (minutesUntilStart >= root.gradientWindowMinutes) return root.barForeground
-    return lerpColor(root.barForeground, root.urgentColor, 1 - (minutesUntilStart / root.gradientWindowMinutes))
+    var t = 1 - (minutesUntilStart / root.gradientWindowMinutes)
+    var eased = t * t * t * t
+    return lerpColor(root.barForeground, root.urgentColor, eased)
   }
 
   // Color for an event that's currently in progress: urgent red until a

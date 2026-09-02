@@ -181,6 +181,14 @@ one here as long as the invocation stays behind `bash -lc`.
 - **QML/Python edits not applying**: don't trust `rescanPlugins` for this —
   it's affected by an upstream stale-component-cache bug (see
   Installation § step 4). Use `omarchy restart shell`.
+- **Current meeting shows red instead of muted/blue even though you were in
+  it**: expected if the meeting ended early — `meetingWindowOpen` reflects
+  whether a `chromium-meeting` window exists *right now*, not whether you
+  were ever in the meeting. Close that window (or the meeting just ends)
+  before the calendar's scheduled end time, and the widget reads that as
+  "not joined" for the remaining minutes, i.e. `in-progress-unjoined` red
+  (see Bar/popup color model in `CLAUDE.md`). Not currently distinguished
+  from "never joined at all" — a possible future improvement, not a bug.
 
 ## License
 
