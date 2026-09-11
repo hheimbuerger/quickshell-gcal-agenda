@@ -1,22 +1,23 @@
 {
   "schemaVersion": 1,
-  "id": "de.heimbuerger.upnext",
-  "name": "Up Next",
+  "id": "de.heimbuerger.quickshell-gcal-agenda",
+  "name": "Quickshell GCal Agenda",
   "version": "1.0.0",
   "author": "Henrik Heimbuerger",
   "description": "Google Calendar/Meet agenda bar widget for Quickshell (Omarchy plugin)",
   "kinds": ["bar-widget"],
   "entryPoints": { "barWidget": "BarWidget.qml" },
   "barWidget": {
-    "displayName": "Up Next",
+    "displayName": "Quickshell GCal Agenda",
     "description": "Google Calendar/Meet agenda bar widget for Quickshell (Omarchy plugin)",
     "category": "Time",
     "allowMultiple": false,
     "defaultSection": "center",
-    "defaults": { "name": "John Doe", "dayStartHour": 6 },
+    "defaults": { "name": "John Doe", "dayStartHour": 6, "meetingLaunchScript": "" },
     "schema": [
       { "key": "name", "type": "string", "label": "Your name (for 1-on-1 title matching, e.g. \"Alice / <name>\")" },
-      { "key": "dayStartHour", "type": "integer", "label": "Day start hour", "min": 0, "max": 23 }
+      { "key": "dayStartHour", "type": "integer", "label": "Day start hour", "min": 0, "max": 23 },
+      { "key": "meetingLaunchScript", "type": "string", "label": "Custom meeting-launch script path (blank = use the bundled default)" }
     ]
   }
 }

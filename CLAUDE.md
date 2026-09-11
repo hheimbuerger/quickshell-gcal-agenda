@@ -1,122 +1,153 @@
-# upnext (de.heimbuerger.upnext)
+# quickshell-gcal-agenda (de.heimbuerger.quickshell-gcal-agenda)
 
-An Omarchy 4 (Quickshell) bar-widget plugin. `calendar_agenda.py` fetches
-and parses the Google Calendar agenda via `gcalcli`; `manifest.json` +
-`BarWidget.qml` + `Panel.qml` render it on the bar and in a day-agenda
-popup. This directory *is* the plugin source — it's symlinked from
-`~/.config/omarchy/plugins/de.heimbuerger.upnext` (see README.md § Installation), not
-copied there.
+An Omarchy 4 (Quickshell) bar-widget plugin. `gcal-agenda-cli/` (a sibling
+`uv` project, direct Google Calendar/Drive/Docs/Meet API access) fetches
+the agenda; `manifest.json` + `BarWidget.qml` + `Panel.qml` render it on the
+bar and in a day-agenda popup. The plugin QML lives in
+`de.heimbuerger.quickshell-gcal-agenda/`, which *is* the plugin source —
+it's symlinked from `~/.config/omarchy/plugins/de.heimbuerger.quickshell-gcal-agenda`
+(see `de.heimbuerger.quickshell-gcal-agenda/README.md` § Installation), not copied there.
 
-See `PLUGIN-SPEC.md` for the full requirements/design doc this was built
-from (`AG-n` IDs referenced below trace back to it).
+See `de.heimbuerger.quickshell-gcal-agenda/PLUGIN-SPEC.md` for the full requirements/design
+doc this was built from (`AG-n` IDs referenced below trace back to it) — it
+predates the switch from `gcalcli` to `gcal-agenda-cli` and describes the
+gcalcli-era script in places; the sections below are the current source of
+truth on the data-fetch side.
 
 ## Architecture
 
-- **Data (`calendar_agenda.py`)**: single-file, stdlib-only Python (no deps
-  beyond `gcalcli` on PATH). Fetches the whole "day" window from `gcalcli`
-  (not just from `now` — the popup needs to show already-ended meetings,
-  `AG-D1`), parses, normalizes 1-on-1 titles, and picks current/next.
-  Independently runnable from a terminal.
+- **Data (`gcal-agenda-cli/`)**: a separate `uv` project (see its own
+  README/CLAUDE.md-equivalent for its internal structure) that talks to the
+  Calendar/Docs APIs directly, run via `uv run cli.py events --json
+  --day-start-hour H`. Fetches the whole "day" window, not just from `now`
+  (the popup needs to show already-ended meetings, `AG-D1`), and picks
+  current/next. Independently runnable from a terminal. It does **not**
+  normalize titles — that moved to QML (see Title normalization below) —
+  and it does more than the widget needs: it also writes any Gemini
+  meeting notes it finds to `~/Documents/meetings/` as a side effect of
+  every call, `--json` or not.
 - **Day boundary**: a "day" is `[dayStartHour:00, dayStartHour:00 next
-  calendar day)` — `day_bounds()` picks whichever such window `now` falls
-  in, default `dayStartHour=6`, not midnight-to-midnight. So at 1am you're
-  still in yesterday's window; an 8am event doesn't appear until 6am
-  actually arrives. Configurable per `--day-start-hour` (script) /
-  `dayStartHour` (plugin setting, see README.md).
-- **gcalcli is the expensive part.** `fetch_agenda()`'s network round-trip
-  measured ~1s (vs. ~80ms for `uv`/Python startup) — that's the real cost
-  of any code path that calls it, not `uv` or Python. Two things route
-  around this: `open-meeting-window --new`/`--overview`/`--url` skip
-  `fetch_agenda()` in `main()` entirely (they don't need calendar data),
-  and `Panel.qml`'s `joinCurrentOrNext()` joins `currentEvent`/`nextEvent`'s
-  already-polled `conference_uri` directly via `--url` instead of shelling
-  out to the argument-less `open-meeting-window`, which would otherwise
-  redo the fetch just to re-derive a URL already sitting in memory. Falls
-  back to the argument-less path only when the cached event has no
-  `conference_uri`. Don't reintroduce an unconditional fetch on the click
-  path — that's the latency this was built to avoid.
-- **Presentation (QML)**: `Panel.qml` polls `calendar_agenda.py events
-  --name <configured name>` every 60s via `Quickshell.Io.Process` and owns all display
-  state (colors, countdown, popup). `BarWidget.qml` is a thin shell that
-  reads that state and renders the bar label + click routing. This split
-  (data process emits raw JSON; QML does all formatting/coloring) is
-  deliberate — see `PLUGIN-SPEC.md` §4.
-- **Invocation**: both the `Process` in `Panel.qml` and `bar.run()` (used
-  for click actions) run the script via `bash -lc`, i.e. a login shell —
-  needed because `uv` is mise-managed (shim at
-  `~/.local/share/mise/shims/uv`, no `~/.local/bin/uv`) and Quickshell's own
-  process environment doesn't reliably carry that shim directory on PATH.
-  Do not invoke the script as a bare argv (`Process { command: [scriptPath, ...] }`)
-  without the `bash -lc` wrapper — that reintroduces the exact PATH problem
-  the old Waybar module had.
-- **Finding the script**: `Panel.qml`'s `scriptPath` is *not* a hardcoded
-  absolute string — it's `urlToPath(Qt.resolvedUrl("calendar_agenda.py"))`,
-  the same relative-to-this-file resolution `BarWidget.qml` already uses to
-  find `Panel.qml`. This works no matter where the plugin is cloned or
-  symlinked from, so nobody installing this plugin has to hand-edit a path
-  in QML. Don't regress this back to a literal path string.
+  calendar day)` — `gcal-agenda-cli`'s `day_bounds()` picks whichever such
+  window `now` falls in when no explicit date is given, default
+  `dayStartHour=6`, not midnight-to-midnight. So at 1am you're still in
+  yesterday's window; an 8am event doesn't appear until 6am actually
+  arrives. Configurable per `--day-start-hour` (CLI) / `dayStartHour`
+  (plugin setting, see README.md).
+- **The API round-trip is the expensive part**, same as `gcalcli` before
+  it. Two things route around unnecessary fetches: joining/starting/
+  overview all resolve their URL from the *already-polled* payload
+  (`conference_uri`, `meeting_new_url`, `meeting_overview_url` — see
+  Chromium meeting window below) rather than shelling out again, and the
+  meeting-launch step itself never touches `gcal-agenda-cli` at all, only
+  the launch script. Don't reintroduce a fetch on the click path — that's
+  the latency this was built to avoid.
+- **Presentation (QML)**: `Panel.qml` polls `gcal-agenda-cli` every 60s via
+  `Quickshell.Io.Process` and owns all display state (colors, countdown,
+  popup) *and* presentation formatting, including 1-on-1 title
+  normalization. `BarWidget.qml` is a thin shell that reads that state and
+  renders the bar label + click routing. This split (the CLI emits raw
+  JSON; QML does all formatting/coloring) is deliberate — see
+  `PLUGIN-SPEC.md` §4 (written when the data side normalized titles itself;
+  that specific division of labor has since moved, the raw-JSON-in/
+  formatting-in-QML principle hasn't).
+- **Invocation**: the `Process` in `Panel.qml` runs `gcal-agenda-cli` via
+  `bash -lc`, i.e. a login shell — needed because `uv` is mise-managed
+  (shim at `~/.local/share/mise/shims/uv`, no `~/.local/bin/uv`) and
+  Quickshell's own process environment doesn't reliably carry that shim
+  directory on PATH. Do not invoke `uv` as a bare argv without the
+  `bash -lc` wrapper — that reintroduces the exact PATH problem the old
+  Waybar module had.
+- **Finding gcal-agenda-cli**: `Panel.qml`'s `pluginDir` is *not* a
+  hardcoded absolute string — it's `urlToPath(Qt.resolvedUrl("."))`, the
+  same relative-to-this-file resolution `BarWidget.qml` already uses to
+  find `Panel.qml`. The `Process` command then does
+  `cd "$(realpath <pluginDir>)/../gcal-agenda-cli"` rather than a plain
+  `cd <pluginDir>/../gcal-agenda-cli`: this plugin directory is itself
+  reached through a symlink, and a bare `cd ..` after following a symlink
+  lands in the symlink's own parent (`~/.config/omarchy/plugins`), not the
+  real filesystem parent — confirmed directly against this checkout.
+  `realpath` canonicalizes first, so it's correct regardless of whether
+  Quickshell hands QML the symlink path or an already-resolved real one.
+  Don't regress this back to a plain `cd ..` or a literal path string.
 
 ## The `events` JSON contract
 
-`calendar_agenda.py events --name <configured name>` is what the plugin consumes.
-Shape (see `PLUGIN-SPEC.md` §5 for the full spec):
+`uv run cli.py events --json --day-start-hour H` in `gcal-agenda-cli/` is
+what the plugin polls. Shape:
 
 ```jsonc
 {
-  "generated_at": "...", "error": null, "now": "...",
+  "generated_at": "...", "error": null,
   "current": "<event id or null>", "next": "<event id or null>",
-  "events": [ { "id", "title", "raw_title", "start", "end", "all_day",
-                "location", "calendar", "conference_uri", "html_link" } ]
+  "meeting_new_url": "...", "meeting_overview_url": "...",
+  "events": [ { "id", "title", "start", "end", "all_day",
+                "location", "conference_uri", "html_link" } ]
 }
 ```
 
 - `events[]` covers the whole day (start-of-day to end-of-day), including
-  past and all-day events — the widget/popup filters, the script doesn't.
-- `error` is a string (with `events: []`) when `gcalcli` fails; the script
-  always exits 0 so a bad payload never hides the widget (`AG-D5`).
+  past and all-day events — the widget/popup filters, the CLI doesn't.
+- `error` is a string (with `events: []`) when the fetch fails; the CLI
+  always exits 0 on `--json` so a bad payload never hides the widget
+  (`AG-D5`). `meeting_new_url`/`meeting_overview_url` stay populated even
+  on error, since they're static constants unrelated to whether the
+  calendar fetch itself succeeded — the pinned rows should keep working.
 - `current`/`next` only ever reference timed (non-all-day) events, and
   `current` picks the **earliest-started** event among overlaps — the
-  selection loop only assigns `current` once (first match wins), which is
-  what makes this correct given gcalcli's output is start-time ascending
-  (`AG-D7` — a confirmed bug in the original selection logic, fixed here).
-- `conference_uri` is pre-resolved with the `hangout_link` fallback already
-  applied (`AG-D3`) — don't re-apply that fallback in QML.
-
-There is no `status` command and no `--json` flag on `events` — `events`
-is always JSON, unconditionally. An earlier version had a `status` command
-emitting Waybar-shaped `{"text", "tooltip", "class"}` output (`PLUGIN-SPEC.md`
-§3, "Route A"), kept initially as a fallback in case the plugin didn't pan
-out. It was deleted once the plugin actually worked, since "before the
-widget exists" was its only real justification.
+  selection loop only assigns `current` once (first match wins), relying on
+  the Calendar API's `orderBy=startTime` (`AG-D7` — a confirmed bug in the
+  original gcalcli-era selection logic, ported forward fixed).
+- `conference_uri` is pre-resolved with the `hangoutLink` fallback already
+  applied — don't re-apply that fallback in QML.
+- `title` is the **raw** Calendar summary — no `raw_title` field exists
+  because there's nothing to distinguish it from anymore. Title
+  normalization is QML's job now (see below).
+- No `calendar` field — the old gcalcli-era contract carried one for
+  multi-calendar support; `gcal-agenda-cli` only ever queries `primary`.
 
 ## Title normalization
 
 Events titled `"<other> / Alice"` or `"Alice / <other>"` are rewritten to
-`"1-on-1 w/ <other>"`, where `Alice` is the `--name` value. This is driven
-by the `--name` CLI flag
-(`build_one_on_one_pattern`), not a hardcoded constant — every subcommand
-that touches titles takes `--name` explicitly.
+`"1-on-1 w/ <other>"`, where `Alice` is the widget's `name` setting. This
+now lives entirely in `Panel.qml` (`displayTitle()`/`oneOnOnePattern`) —
+`gcal-agenda-cli` never sees or needs a name at all. It moved here
+specifically because `name` is a QML-side widget setting, not calendar
+data; the CLI having to take `--name` just to hand back a differently-cased
+string was backwards. Every place a title is rendered (`displaySegments`,
+the popup row) must go through `displayTitle()` — don't render
+`event.title` directly.
 
 ## Chromium meeting window
 
-`open-meeting-window [--url URL | --new | --overview]` launches Chromium
-(`--user-data-dir=~/.config/chromium-meeting-profile --class=chromium-meeting`)
-with, in order: the given `--url`, `MEET_NEW_MEETING_URL` for `--new`,
-`MEET_OVERVIEW_URL` for `--overview`, or the current/next meeting's
-`conference_uri` falling back to `MEET_OVERVIEW_URL` if none of those flags
-are given. It does **not** pick a monitor or position the window —
-`~/.config/hypr/windows.lua`'s `chromium-meeting` rule owns all of that
-(float, pin, external monitor, size, position). A prior version of this
-script raced that rule with its own workspace/monitor dispatch and
-sometimes lost; that logic was removed entirely rather than patched
-(`AG-20`, `AG-21`) — don't reintroduce per-monitor dispatch here.
+Joining, starting a new meeting, and opening the overview screen all
+resolve their target URL **entirely client-side** from the last poll's
+payload — `event.conference_uri` (falling back to `meeting_overview_url`
+if the event has none), `meeting_new_url`, or `meeting_overview_url`
+directly for the two pinned rows — via `launchMeeting(url)` in `Panel.qml`.
+None of these shell out to `gcal-agenda-cli` at click-time at all; the only
+process spawned is the launch script itself.
 
-**QML never contains a literal meeting-provider URL.** `--new`/`--overview`
-exist specifically so `Panel.qml` can ask for an intent instead of knowing
-what `meet.google.com/new` is — this script is the sole owner of that
-knowledge, matching the same "Python owns calendar truth" boundary as
-everything else in this file. If you add another QML action that needs a
-fixed URL, add a flag here rather than hardcoding the URL in QML.
+The launch script is `root.launchScript`: the `meetingLaunchScript` plugin
+setting if set, otherwise the bundled
+`de.heimbuerger.quickshell-gcal-agenda/open-meeting-chromium.sh`, invoked
+as `<script> <url>`. This is a deliberate boundary: **the plugin and
+`gcal-agenda-cli` together own resolving *which* URL to open; a plain,
+swappable shell script owns *how* to actually open it** (browser, profile,
+window class, monitor placement) — that's personal/system-specific, not
+something either owns an opinion on beyond a working default. The bundled
+script launches Chromium (`--user-data-dir=~/.config/chromium-meeting-profile
+--class=chromium-meeting`) and does **not** pick a monitor or position the
+window — `~/.config/hypr/windows.lua`'s `chromium-meeting` rule owns all of
+that (float, pin, external monitor, size, position). A prior version raced
+that rule with its own workspace/monitor dispatch and sometimes lost; that
+logic was removed entirely rather than patched (`AG-20`, `AG-21`) — don't
+reintroduce per-monitor dispatch, here or in a replacement script.
+
+**QML never contains a literal meeting-provider URL** — it only ever
+forwards one it already has cached from the last poll. If you add another
+QML action that needs a fixed URL, add it to the JSON contract (a new
+top-level field, following `meeting_new_url`'s pattern) rather than
+hardcoding it in QML.
 
 ## Bar/popup color model
 
@@ -154,7 +185,7 @@ before/after reasoning) — that read as an alarm for a normal state.
 `meetingWindowPollSeconds`, 10s) whether a `chromium-meeting`-classed window
 currently exists, via `hyprctl clients -j | jq -e 'any(.[]; .class==...)'`.
 This is a window-manager fact, not calendar data, so it's polled directly
-here rather than routed through `calendar_agenda.py` (which stays scoped to
+here rather than routed through `gcal-agenda-cli` (which stays scoped to
 calendar truth). It's a deliberately simple proxy for "are you in the
 meeting" — window existence, not tab URL or any per-event click tracking —
 chosen specifically because it also catches joining a meeting any other way

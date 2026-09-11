@@ -13,7 +13,7 @@ import qs.Ui
 // right-click before the popup existed.
 BarWidget {
   id: root
-  moduleName: "de.heimbuerger.upnext"
+  moduleName: "de.heimbuerger.quickshell-gcal-agenda"
 
   readonly property var panel: panelLoader.item
   readonly property var displaySegments: panel ? panel.displaySegments : []
@@ -81,7 +81,7 @@ BarWidget {
   }
 
   IpcHandler {
-    target: "de.heimbuerger.upnext"
+    target: "de.heimbuerger.quickshell-gcal-agenda"
 
     function refresh(): void { root.broadcast("refresh") }
     function join(): void { root.joinCurrentOrNext() }

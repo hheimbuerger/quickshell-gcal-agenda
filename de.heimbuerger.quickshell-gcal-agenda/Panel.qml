@@ -9,8 +9,8 @@ import qs.Ui
 // split clock/weather use between their BarWidget.qml shell and Panel.qml.
 Panel {
   id: root
-  moduleName: "de.heimbuerger.upnext"
-  ipcTarget: "de.heimbuerger.upnext"
+  moduleName: "de.heimbuerger.quickshell-gcal-agenda"
+  ipcTarget: "de.heimbuerger.quickshell-gcal-agenda"
   manageIpc: false
 
   property var anchorItem: null
@@ -20,20 +20,60 @@ Panel {
   // Qt.resolvedUrl resolves relative to *this file's own* location — the
   // same mechanism BarWidget.qml already uses to find this file
   // (Qt.resolvedUrl("Panel.qml")). No install-time path editing required:
-  // wherever this plugin is cloned/symlinked, calendar_agenda.py is right
-  // next to it.
+  // wherever this plugin is cloned/symlinked, gcal-agenda-cli/ and
+  // open-meeting-chromium.sh are right there relative to it.
   function urlToPath(url) {
     return decodeURIComponent(String(url).replace(/^file:\/\//, ""))
   }
 
-  readonly property string scriptPath: urlToPath(Qt.resolvedUrl("calendar_agenda.py"))
-  // Set via `omarchy bar set de.heimbuerger.upnext name <Name>` (see
+  // gcal-agenda-cli/ is a sibling of this plugin directory, not inside it
+  // (it's a standalone uv project with its own venv/lockfile/OAuth token) —
+  // see CLAUDE.md for the repo layout. Deliberately *not* resolved here via
+  // Qt.resolvedUrl("../gcal-agenda-cli"): this plugin dir is itself reached
+  // through a symlink (~/.config/omarchy/plugins/...), and a plain `cd ..`
+  // after following a symlink lands back in the symlink's own parent
+  // (~/.config/omarchy/plugins), not the real filesystem parent — confirmed
+  // directly against this checkout. `realpath` in the shell command below
+  // canonicalizes first, so it's correct regardless of whether Quickshell
+  // itself hands QML the symlink path or an already-resolved real one.
+  readonly property string pluginDir: urlToPath(Qt.resolvedUrl("."))
+  readonly property string defaultLaunchScript: urlToPath(Qt.resolvedUrl("open-meeting-chromium.sh"))
+  // Set via `omarchy bar set de.heimbuerger.quickshell-gcal-agenda meetingLaunchScript <path>`
+  // to use your own script instead of the bundled Chromium one — see
+  // README.md § Chromium meeting window.
+  readonly property string launchScript: {
+    var custom = root.setting("meetingLaunchScript", "")
+    return custom && custom.length > 0 ? custom : root.defaultLaunchScript
+  }
+  // Set via `omarchy bar set de.heimbuerger.quickshell-gcal-agenda name <Name>` (see
   // README.md § Installation) — not a value to hand-edit here. Defaults to
   // an obvious placeholder rather than a real name, so an unconfigured
   // install is easy to notice (1-on-1 matching just never fires) instead
   // of silently matching against the wrong name.
   readonly property string myName: root.setting("name", "John Doe")
-  // Set via `omarchy bar set de.heimbuerger.upnext dayStartHour <0-23>`.
+
+  // ---- Title normalization (moved here from the Python side, which no
+  //      longer knows or cares about display formatting — see CLAUDE.md).
+  //      Rewrites "<other> / Alice" or "Alice / <other>" to "1-on-1 w/
+  //      <other>", where "Alice" is myName. Mirrors the previous Python
+  //      regex exactly (non-greedy .+? on both branches).
+  function escapeRegExp(s) {
+    return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+  }
+
+  readonly property var oneOnOnePattern: {
+    if (!root.myName) return null
+    var escaped = root.escapeRegExp(root.myName)
+    return new RegExp("^(.+?) / " + escaped + "$|^" + escaped + " / (.+?)$")
+  }
+
+  function displayTitle(rawTitle) {
+    if (!root.oneOnOnePattern) return rawTitle
+    var m = root.oneOnOnePattern.exec(rawTitle)
+    if (!m) return rawTitle
+    return "1-on-1 w/ " + (m[1] || m[2])
+  }
+  // Set via `omarchy bar set de.heimbuerger.quickshell-gcal-agenda dayStartHour <0-23>`.
   // Your "day" runs from this hour to this hour the next calendar day —
   // e.g. at 1am with the default of 6, an 8am event today isn't shown yet
   // (it belongs to the day starting at 6am, which hasn't arrived).
@@ -135,12 +175,12 @@ Panel {
     var segs = []
     if (root.currentEvent) {
       var remaining = Math.max(0, Math.round((new Date(root.currentEvent.end) - root.lastTick) / 60000))
-      segs.push({ title: root.currentEvent.title, bracket: remaining + "m remaining", color: root.inMeetingColor })
+      segs.push({ title: root.displayTitle(root.currentEvent.title), bracket: remaining + "m remaining", color: root.inMeetingColor })
     }
     if (root.nextEvent) {
       var until = Math.max(0, Math.round((new Date(root.nextEvent.start) - root.lastTick) / 60000))
       segs.push({
-        title: root.nextEvent.title,
+        title: root.displayTitle(root.nextEvent.title),
         bracket: "in " + formatUntil(until),
         color: root.upcomingColor(until)
       })
@@ -177,48 +217,41 @@ Panel {
     return Qt.formatTime(new Date(event.start), "HH:mm") + "–" + Qt.formatTime(new Date(event.end), "HH:mm")
   }
 
-  // ---- Actions. bar.run() execs through `bash -lc` (a login shell), which
-  //      is what resolves the script's mise-managed `uv` shebang.
-  function joinUrl(url) {
+  // ---- Actions. bar.run() execs through `bash -lc` (a login shell).
+  //      launchMeeting() is the only place that invokes the (possibly
+  //      user-supplied) launch script — QML never contains a literal
+  //      meeting-provider URL itself, it only ever forwards one it already
+  //      has cached from the last poll.
+  function launchMeeting(url) {
     if (!root.bar || !url) return
-    root.bar.run(Util.shellQuote(root.scriptPath) + " open-meeting-window --url " + Util.shellQuote(url))
+    root.bar.run(Util.shellQuote(root.launchScript) + " " + Util.shellQuote(url))
   }
 
   function joinCurrentOrNext() {
-    if (!root.bar) return
-    // The event (and its conference_uri) is already sitting in memory from
-    // this widget's own poll — joining it directly skips the ~1s gcalcli
-    // network round-trip the argument-less `open-meeting-window` would
-    // otherwise redo just to re-derive a URL we already have.
+    if (!root.bar || !root.loaded) return
+    // Both the event's conference_uri and the overview-URL fallback are
+    // already sitting in memory from this widget's own poll — no need to
+    // shell out to re-derive either.
     var event = root.currentEvent || root.nextEvent
-    if (event && event.conference_uri) {
-      joinUrl(event.conference_uri)
-      return
-    }
-    // No cached URL (e.g. a meeting with no conference link) — fall back
-    // to the script's own fresh lookup/overview-fallback logic.
-    root.bar.run(Util.shellQuote(root.scriptPath) + " open-meeting-window")
+    var url = (event && event.conference_uri) || root.eventsData.meeting_overview_url
+    launchMeeting(url)
   }
 
   function joinEvent(event) {
     if (!event || !event.conference_uri) return
-    joinUrl(event.conference_uri)
+    launchMeeting(event.conference_uri)
     root.close()
   }
 
-  // startNewMeeting/openMeetOverview deliberately don't know the actual
-  // meet.google.com URLs — that's calendar/provider-specific knowledge the
-  // script owns (it's the one place that's supposed to know what backend
-  // this is). QML just asks for an intent via --new/--overview.
   function startNewMeeting() {
-    if (!root.bar) return
-    root.bar.run(Util.shellQuote(root.scriptPath) + " open-meeting-window --new")
+    if (!root.bar || !root.loaded) return
+    launchMeeting(root.eventsData.meeting_new_url)
     root.close()
   }
 
   function openMeetOverview() {
-    if (!root.bar) return
-    root.bar.run(Util.shellQuote(root.scriptPath) + " open-meeting-window --overview")
+    if (!root.bar || !root.loaded) return
+    launchMeeting(root.eventsData.meeting_overview_url)
     root.close()
   }
 
@@ -271,8 +304,12 @@ Panel {
 
   Process {
     id: agendaProc
-    command: ["bash", "-lc", Util.shellQuote(root.scriptPath) + " events --name " + Util.shellQuote(root.myName)
-      + " --day-start-hour " + root.dayStartHour]
+    // gcal-agenda-cli is a uv project of its own (OAuth token, venv,
+    // lockfile all live relative to it), so this cd's into it rather than
+    // invoking cli.py by absolute path the way the old single-file script
+    // could be.
+    command: ["bash", "-lc", "cd \"$(realpath " + Util.shellQuote(root.pluginDir) + ")/../gcal-agenda-cli\""
+      + " && uv run cli.py events --json --day-start-hour " + root.dayStartHour]
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
@@ -282,8 +319,8 @@ Panel {
           var parsed = JSON.parse(raw)
           root.retries = 0
           if (parsed.error) {
-            // Script-reported failure (e.g. gcalcli down): record the error
-            // but keep whatever eventsData we already had.
+            // Script-reported failure (e.g. Calendar API unreachable):
+            // record the error but keep whatever eventsData we already had.
             root.fetchError = String(parsed.error)
           } else {
             root.eventsData = parsed
@@ -319,7 +356,7 @@ Panel {
   // ---- "Are you actually in the meeting" signal for inMeetingColor:
   //      whether a chromium-meeting-classed window currently exists. This is
   //      a window-manager fact, not calendar data, so it's polled directly
-  //      here rather than routed through calendar_agenda.py — and it covers
+  //      here rather than routed through gcal-agenda-cli — and it covers
   //      joining any way (bar click, popup row, or the pinned Meet-overview
   //      row), not just clicks this widget itself triggered.
   property bool meetingWindowOpen: false
@@ -430,7 +467,7 @@ Panel {
                   width: Style.space(84)
                 }
                 Text {
-                  text: rowRect.modelData.title
+                  text: root.displayTitle(rowRect.modelData.title)
                   textFormat: Text.PlainText
                   color: rowRect.kind === "past" ? Qt.darker(root.barForeground, 1.8) : root.barForeground
                   font.family: root.bar ? root.bar.fontFamily : Style.font.family

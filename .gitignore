@@ -1,1 +1,6 @@
 __pycache__/
+.venv/
+
+# Google OAuth secrets — never commit
+client_secret*.json
+token.json
