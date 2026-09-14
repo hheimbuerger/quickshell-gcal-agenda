@@ -128,6 +128,18 @@ doesn't preserve which block came from which Markdown element, so a
 stylesheet has nothing to attach to; inline HTML styles bypass this since
 `QTextHtmlParser` reads them directly).
 
+`_parse_tab_blocks` also drops Google Meet/Gemini's own product-nag
+paragraphs (`_is_boilerplate_block`, matched by known substring — "rate the
+new Quick notes tab", "view the full notes", "you should review Gemini's
+notes", the satisfaction-survey line) before either renderer sees them, so
+neither the `.md` nor the `.html` sidecar ever carries them. Matched by
+substring rather than position or a fixed count: which of these appear, and
+where (sometimes a leading paragraph before the tab's own content, always
+some subset at the end), isn't consistent between documents — confirmed
+directly comparing two real notes docs where one had the opening
+survey-invite paragraph and the other didn't, and only one of the two also
+had the trailing satisfaction-survey line.
+
 Bullets are checkmark-rendered (`✓` in HTML, `- [ ]` GFM task-list syntax
 in Markdown) instead of plain (`•`/`- `) based on whether the paragraph's
 Docs list has an explicit `glyphSymbol` at its nesting level — present
@@ -165,6 +177,47 @@ data; the CLI having to take `--name` just to hand back a differently-cased
 string was backwards. Every place a title is rendered (`displaySegments`,
 the popup row) must go through `displayTitle()` — don't render
 `event.title` directly.
+
+## Day navigation
+
+The popup's header is a day-nav control (triangle arrows either side of a
+centered, click-to-jump-to-today label), not a static "today" header — see
+`CONTEXT.md` and `docs/adr/0001-day-browsing-sentinel.md` /
+`docs/adr/0002-no-cache-for-browsed-days.md` for the terminology and the
+reasoning behind the two decisions below; this section is the pointer from
+the code back to those.
+
+- `browsedDateIso` is `""` (the today-tracking sentinel) unless the user has
+  explicitly navigated away — never a captured "today" date — so leaving the
+  popup on today and reopening it after a real day has passed never shows a
+  stale date. The "jump to today" click resets to the sentinel, not to
+  today's literal date, for the same reason.
+- `effectiveDateIso` (`browsedDateIso || todayIso`) drives both the label and
+  the data source: whenever it equals `todayIso` — sentinel or a concrete
+  date that happens to be today — the agenda list renders `eventsData`
+  itself, the same payload the 60s poll (`agendaProc`) already maintains for
+  the bar label, rather than running a second fetch for information the
+  poll already has.
+- Any other day runs a dedicated one-shot `--date <iso>` fetch (`browseProc`)
+  that is never cached: every navigation onto a day, and every popup open
+  while parked on one, fetches it again from scratch. A fetch superseded by
+  a newer navigation is never killed (`Process.running = false` only sends
+  SIGTERM and doesn't take effect until the child actually exits, confirmed
+  against this Quickshell version) — it's left to finish, since
+  `gcal-agenda-cli` writes Gemini notes to disk as a side effect of every
+  call regardless of whether its JSON output ends up displayed; only its
+  *result* is discarded via a requested-vs-current-day check.
+- `agendaProc`'s 60s poll always targets real today regardless of what's
+  browsed — it's what drives current/next on the bar, which must keep
+  reflecting real time no matter which day the popup happens to be showing.
+- Day labels ("Today"/"Yesterday"/"Tomorrow", a bare weekday name within the
+  Monday-Sunday week containing today, "Last/Next `<Weekday>`" for the
+  adjacent week, otherwise `"ddd d MMM"` / `"ddd d MMM yyyy"` once the year
+  differs) are computed by `formatDayLabel()`; `skipWeekends` (a
+  `manifest.json` boolean, default `true`) makes arrow-stepping skip
+  Saturday/Sunday destinations rather than moving through them.
+- The pinned "start a new meeting"/"open Meet overview" rows are entirely
+  static and event-agnostic — day navigation doesn't touch them at all.
 
 ## Chromium meeting window
 

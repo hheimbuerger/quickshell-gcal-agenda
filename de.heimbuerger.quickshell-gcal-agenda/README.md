@@ -28,6 +28,12 @@ See `PLUGIN-SPEC.md` for the full design rationale and requirements.
   ended (so a meeting that's running long stays joinable), color-coded by
   the same proximity model as the bar label, with a one-click join for any
   row that has a conference link.
+- Day navigation: arrows either side of the popup's day label step to the
+  previous/next business day by default (`skipWeekends`, calendar days if
+  turned off); clicking the label itself jumps back to today. Whichever day
+  you left it on stays remembered while the bar is running — except "today"
+  itself, which always tracks the real current day rather than getting
+  stuck on whatever date today happened to be when you last looked.
 - Two pinned popup rows not tied to any calendar event: "Start a new
   meeting" (an instant ad-hoc call) and "Open Meet" (the provider's
   overview screen — recent meetings, join by code).
@@ -125,13 +131,24 @@ See `PLUGIN-SPEC.md` for the full design rationale and requirements.
    omarchy bar set de.heimbuerger.quickshell-gcal-agenda meetingLaunchScript /path/to/your/script.sh
    ```
 
+8. (Optional) Day navigation skips weekends by default — each arrow click
+   steps to the next/previous business day rather than the next calendar
+   day. To step through weekends too instead:
+   ```bash
+   omarchy bar set de.heimbuerger.quickshell-gcal-agenda skipWeekends false
+   ```
+
 ## The data source (`gcal-agenda-cli/`)
 
 `Panel.qml` polls `uv run cli.py events --json --day-start-hour H` in
-`gcal-agenda-cli/` every 60s for the day's agenda, current/next event ids,
-and the pinned rows' target URLs. See that project's own README for the
-full JSON contract and its `--date`/`--meeting-code` options — those are
-for manual/terminal use, not something this plugin needs.
+`gcal-agenda-cli/` every 60s for today's agenda, current/next event ids, and
+the pinned rows' target URLs — this poll always targets today regardless of
+which day is browsed in the popup, since it's what drives the bar label's
+own current/next display. Browsing to a different day in the popup runs a
+separate, one-off `--date <day>` call (never cached — see
+`../docs/adr/0002-no-cache-for-browsed-days.md`). See `gcal-agenda-cli`'s
+own README for the full JSON contract and its `--meeting-code` option,
+which is for manual/terminal use, not something this plugin needs.
 
 ## The plugin (`manifest.json`, `BarWidget.qml`, `Panel.qml`)
 

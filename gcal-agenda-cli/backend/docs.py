@@ -73,10 +73,40 @@ def _bullet_glyph(bullet: dict, lists: dict) -> str | None:
     return level_defs[nesting_level].get("glyphSymbol")
 
 
+
+# Google Meet/Gemini appends a handful of product-nag paragraphs to a notes
+# tab — "rate the new notes UI" (sometimes right after the "Summary"
+# heading, before the actual content), "view the full notes"/"Tip: ..." and
+# "you should review Gemini's notes for accuracy" (at the end), and a
+# satisfaction survey (also at the end, but only on some docs — a meeting
+# missing the survey link still gets the others). Matched by these known
+# substrings rather than by position or a fixed count, since which ones
+# appear, and where, isn't consistent from one document to the next —
+# confirmed directly against two real notes docs, one with the opening
+# survey-invite paragraph and one without, both with an end-of-tab "review
+# Gemini's notes" paragraph but only one of the two also carrying the
+# trailing satisfaction-survey paragraph.
+_BOILERPLATE_MARKERS = (
+    "rate the new quick notes tab",
+    "view the full notes",
+    "access your full notes from the left sidebar",
+    "you should review gemini's notes",
+    "how is the quality of",
+)
+
+
+def _is_boilerplate_block(block: dict) -> bool:
+    text = "".join(r["text"] for r in block["runs"]).strip().lower()
+    return any(marker in text for marker in _BOILERPLATE_MARKERS)
+
+
 def _parse_tab_blocks(tab: dict) -> list[dict]:
     """Simplified structured extraction: each Docs API paragraph becomes one
     block — {"level": 1-6 or None, "bullet": bool, "checklist": bool,
-    "glyph": str | None, "runs": [...]}."""
+    "glyph": str | None, "runs": [...]} — with Meet/Gemini's own boilerplate
+    paragraphs (see _is_boilerplate_block) dropped before either renderer
+    ever sees them, since both extract_tab_text and extract_tab_html work
+    off this same block list."""
     content = tab.get("documentTab", {}).get("body", {}).get("content", [])
     lists = tab.get("documentTab", {}).get("lists", {})
     blocks = []
@@ -90,13 +120,16 @@ def _parse_tab_blocks(tab: dict) -> list[dict]:
         style_type = paragraph.get("paragraphStyle", {}).get("namedStyleType", "")
         bullet = paragraph.get("bullet")
         glyph = _bullet_glyph(bullet, lists) if bullet else None
-        blocks.append({
+        block = {
             "level": HEADING_LEVEL.get(style_type),
             "bullet": bullet is not None,
             "checklist": bullet is not None and glyph is None,
             "glyph": glyph,
             "runs": runs,
-        })
+        }
+        if _is_boilerplate_block(block):
+            continue
+        blocks.append(block)
     return blocks
 
 

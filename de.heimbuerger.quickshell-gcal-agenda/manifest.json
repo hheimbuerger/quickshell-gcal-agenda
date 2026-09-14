@@ -13,11 +13,12 @@
     "category": "Time",
     "allowMultiple": false,
     "defaultSection": "center",
-    "defaults": { "name": "John Doe", "dayStartHour": 6, "meetingLaunchScript": "" },
+    "defaults": { "name": "John Doe", "dayStartHour": 6, "meetingLaunchScript": "", "skipWeekends": true },
     "schema": [
       { "key": "name", "type": "string", "label": "Your name (for 1-on-1 title matching, e.g. \"Alice / <name>\")" },
       { "key": "dayStartHour", "type": "integer", "label": "Day start hour", "min": 0, "max": 23 },
-      { "key": "meetingLaunchScript", "type": "string", "label": "Custom meeting-launch script path (blank = use the bundled default)" }
+      { "key": "meetingLaunchScript", "type": "string", "label": "Custom meeting-launch script path (blank = use the bundled default)" },
+      { "key": "skipWeekends", "type": "boolean", "label": "Skip weekends when navigating days in the agenda popup" }
     ]
   }
 }

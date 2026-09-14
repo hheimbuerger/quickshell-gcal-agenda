@@ -156,6 +156,158 @@ Panel {
   readonly property var nextEvent: root.loaded ? findEvent(root.eventsData.next) : null
   readonly property bool hasJoinTarget: !!root.currentEvent || !!root.nextEvent
 
+  // ---- Day navigation (see CONTEXT.md and docs/adr/0001-0002 for the
+  //      terminology and the reasoning behind the two decisions below).
+  //
+  //      browsedDateIso === "" is the sentinel for "today-tracking": the
+  //      popup always follows the real current day rather than a date
+  //      captured once, so it can be closed while on today and reopened on
+  //      a later real day without ever going stale. It only becomes a
+  //      concrete "YYYY-MM-DD" once the user has explicitly navigated away;
+  //      jumpToToday() resets it back to the sentinel, not to today's
+  //      literal date, specifically so it keeps auto-tracking afterwards.
+  property string browsedDateIso: ""
+  property var browsedEventsData: null
+  property string browsedFetchError: ""
+  property int browsedRetries: 0
+
+  // Set via `omarchy bar set de.heimbuerger.quickshell-gcal-agenda skipWeekends false`
+  // to turn this off. Defaults on: arrow navigation stepping straight into a
+  // weekend is the less useful default for a work calendar.
+  readonly property bool skipWeekends: root.setting("skipWeekends", true) === true
+
+  function isoDate(d) {
+    return Qt.formatDate(d, "yyyy-MM-dd")
+  }
+
+  // Derived from lastTick (already ticking every 15s for the countdown
+  // display) rather than a fresh `new Date()`, so "today" rolling over
+  // while the popup happens to be open is picked up the same way anything
+  // else driven by lastTick is.
+  readonly property string todayIso: root.isoDate(root.lastTick)
+  // Whenever this equals todayIso — whether because browsedDateIso is the
+  // sentinel, or because stepping happened to land back on a concrete date
+  // that's today — the agenda list reuses eventsData (the same
+  // continuously-polled payload driving the bar label) instead of running
+  // a dedicated fetch, since there's nothing a separate fetch would get
+  // that the live poll doesn't already have.
+  readonly property string effectiveDateIso: root.browsedDateIso || root.todayIso
+  readonly property bool viewingToday: root.effectiveDateIso === root.todayIso
+
+  function stepDate(iso, deltaDays) {
+    var d = new Date(iso + "T00:00:00")
+    d.setDate(d.getDate() + deltaDays)
+    return root.isoDate(d)
+  }
+
+  function isWeekend(iso) {
+    var day = new Date(iso + "T00:00:00").getDay()
+    return day === 0 || day === 6
+  }
+
+  // Only the destination is checked — stepping away from a weekend day
+  // (were viewDate ever parked on one) is never blocked, only landing on one.
+  function stepBusinessDay(iso, direction) {
+    var next = root.stepDate(iso, direction)
+    while (root.isWeekend(next)) next = root.stepDate(next, direction)
+    return next
+  }
+
+  // "Today" / "Yesterday" / "Tomorrow" -> a bare weekday name for the rest
+  // of the Monday-Sunday week containing today (either direction) ->
+  // "Last/Next <Weekday>" for the adjacent week -> a plain day-month date
+  // (plus year, only when it differs from today's) beyond that.
+  function formatDayLabel(iso) {
+    if (iso === root.todayIso) return "Today"
+
+    var d = new Date(iso + "T00:00:00")
+    var today = new Date(root.todayIso + "T00:00:00")
+    var diffDays = Math.round((d - today) / 86400000)
+    if (diffDays === -1) return "Yesterday"
+    if (diffDays === 1) return "Tomorrow"
+
+    var weekdayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+    var mondayOffset = (today.getDay() + 6) % 7
+    var weekStart = new Date(today)
+    weekStart.setDate(weekStart.getDate() - mondayOffset)
+    var weekEnd = new Date(weekStart)
+    weekEnd.setDate(weekEnd.getDate() + 6)
+
+    if (d >= weekStart && d <= weekEnd) return weekdayNames[d.getDay()]
+
+    var lastWeekStart = new Date(weekStart)
+    lastWeekStart.setDate(lastWeekStart.getDate() - 7)
+    if (d >= lastWeekStart && d < weekStart) return "Last " + weekdayNames[d.getDay()]
+
+    var nextWeekEnd = new Date(weekEnd)
+    nextWeekEnd.setDate(nextWeekEnd.getDate() + 7)
+    if (d > weekEnd && d <= nextWeekEnd) return "Next " + weekdayNames[d.getDay()]
+
+    var fmt = d.getFullYear() === today.getFullYear() ? "ddd d MMM" : "ddd d MMM yyyy"
+    return Qt.formatDate(d, fmt)
+  }
+
+  // The popup's agenda list, as opposed to `allEvents` (which stays
+  // eventsData-only, unaffected by browsing, since currentEvent/nextEvent
+  // and the bar label must keep reflecting real-now regardless of what day
+  // is browsed).
+  readonly property var displayedEvents: {
+    if (root.viewingToday) return root.allEvents
+    return (root.browsedEventsData && root.browsedEventsData.events) ? root.browsedEventsData.events : []
+  }
+  readonly property bool displayedLoaded: root.viewingToday ? root.loaded : root.browsedEventsData !== null
+  readonly property string displayedFetchError: root.viewingToday ? root.fetchError : root.browsedFetchError
+
+  function navigateDay(direction) {
+    var next = root.skipWeekends
+      ? root.stepBusinessDay(root.effectiveDateIso, direction)
+      : root.stepDate(root.effectiveDateIso, direction)
+    root.browsedDateIso = next
+    root.refreshBrowsedDay()
+  }
+
+  function jumpToToday() {
+    root.browsedDateIso = ""
+  }
+
+  // No-op once already on today — reused by open() (so reopening the popup
+  // while parked on a browsed day always shows data no older than "the last
+  // time this day was opened", per docs/adr/0002) and by navigateDay().
+  function refreshBrowsedDay() {
+    if (root.viewingToday) return
+    root.browsedEventsData = null
+    root.browsedFetchError = ""
+    root.browsedRetries = 0
+    root.startBrowseFetch(root.browsedDateIso)
+  }
+
+  function startBrowseFetch(iso) {
+    if (browseProc.running) {
+      // A previous browsed-day fetch is still in flight — let it run to
+      // completion rather than killing it (it's still writing Gemini notes
+      // to disk as a side effect even though its own result is about to be
+      // superseded, and that write should finish regardless of whether the
+      // user is still looking at this particular day). This one is picked
+      // up from onExited once that fetch actually finishes on its own.
+      browseProc.pendingIso = iso
+    } else {
+      root.launchBrowseFetch(iso)
+    }
+  }
+
+  function launchBrowseFetch(iso) {
+    browseProc.requestedIso = iso
+    browseProc.command = ["bash", "-lc", "cd \"$(realpath " + Util.shellQuote(root.pluginDir) + ")/../gcal-agenda-cli\""
+      + " && uv run cli.py events --json --day-start-hour " + root.dayStartHour + " --date " + iso]
+    browseProc.running = true
+  }
+
+  function scheduleBrowsedRetry() {
+    if (root.browsedRetries >= 3) return
+    root.browsedRetries++
+    browsedRetryTimer.restart()
+  }
+
   readonly property color urgentColor: root.bar ? root.bar.urgent : Color.urgent
 
   function lerpColor(a, b, t) {
@@ -307,6 +459,7 @@ Panel {
   //      center-section hover reveal the same way clock/weather do.
   function open() {
     refresh()
+    root.refreshBrowsedDay()
     root.controller.show()
     Qt.callLater(function() {
       if (root.opened) setCenterHoverRevealSuppressed(true)
@@ -384,6 +537,59 @@ Panel {
     id: retryTimer
     interval: 5000
     onTriggered: if (!agendaProc.running) agendaProc.running = true
+  }
+
+  // ---- Browsed-day fetch: only runs when effectiveDateIso isn't today (see
+  //      viewingToday) — a dedicated one-shot `--date <iso>` call, never
+  //      cached (docs/adr/0002) and never on the 60s poll agendaProc uses.
+  Process {
+    id: browseProc
+    property string requestedIso: ""
+    // Set by startBrowseFetch() when a newer navigation supersedes a fetch
+    // still in flight — that fetch is left running to completion (not
+    // killed, see startBrowseFetch), so this is only picked up once it
+    // exits on its own.
+    property string pendingIso: ""
+
+    onExited: {
+      if (browseProc.pendingIso !== "") {
+        var iso = browseProc.pendingIso
+        browseProc.pendingIso = ""
+        root.launchBrowseFetch(iso)
+      }
+    }
+
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        // Stale result — a newer navigation (or a jump back to today)
+        // superseded this request before it returned. Discard rather than
+        // overwrite what's now on screen.
+        if (browseProc.requestedIso !== root.browsedDateIso) return
+        var raw = String(text || "").trim()
+        if (!raw) { root.scheduleBrowsedRetry(); return }
+        try {
+          var parsed = JSON.parse(raw)
+          root.browsedRetries = 0
+          if (parsed.error) {
+            console.warn("gcal-agenda-cli: browsed-day fetch failed for " + browseProc.requestedIso + ": " + parsed.error)
+            root.browsedFetchError = String(parsed.error)
+          } else {
+            root.browsedEventsData = parsed
+            root.browsedFetchError = ""
+          }
+        } catch (e) {
+          console.warn("gcal-agenda-cli: browsed-day fetch returned invalid JSON for " + browseProc.requestedIso)
+          root.scheduleBrowsedRetry()
+        }
+      }
+    }
+  }
+
+  Timer {
+    id: browsedRetryTimer
+    interval: 5000
+    onTriggered: if (!root.viewingToday) root.startBrowseFetch(root.browsedDateIso)
   }
 
   Timer {
@@ -567,113 +773,209 @@ Panel {
           width: agendaScroll.width
           spacing: Style.space(8)
 
-          PanelSectionHeader {
-            text: "TODAY'S AGENDA"
-            foreground: root.barForeground
-            fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
-          }
-
-          Text {
-            visible: root.hasError
+          // ---- Day navigation, replacing the old static "TODAY'S AGENDA"
+          //      header. Styled after the clock plugin's month-nav
+          //      (PanelActionButtons anchored to this row's own fixed-width
+          //      outer edges with a negative margin, so they hold still
+          //      regardless of label length) but with plain triangle glyphs.
+          //      Clicking the center label jumps back to today (see
+          //      jumpToToday()) — a no-op if already there.
+          Item {
+            id: dayNav
             width: parent.width
-            text: "Last refresh failed: " + root.fetchError
-            textFormat: Text.PlainText
-            wrapMode: Text.WordWrap
-            color: root.bar ? root.bar.urgent : Color.urgent
-            font.family: root.bar ? root.bar.fontFamily : Style.font.family
-            font.pixelSize: Style.font.bodySmall
-          }
+            height: dayNavCenter.height
 
-          Text {
-            visible: root.loaded && root.allEvents.length === 0
-            text: "No events today."
-            textFormat: Text.PlainText
-            color: Qt.darker(root.barForeground, 1.5)
-            font.family: root.bar ? root.bar.fontFamily : Style.font.family
-            font.pixelSize: Style.font.bodySmall
-            font.italic: true
-          }
-
-          Repeater {
-            // Not `model: root.allEvents` — a JS-array model has no
-            // per-item identity, so Qt Quick can't tell an unchanged row
-            // from a changed one: ANY reassignment of the array (which
-            // every calendar poll does, even when the events are byte-
-            // identical to the last poll) destroys and recreates every
-            // single delegate. Confirmed directly via logging: on a
-            // stationary hover, "allEvents RE-EVALUATED" fired every
-            // ~12s from routine polling alone, and each time reset the
-            // hovered row's MouseArea to a freshly-created instance,
-            // re-firing onEntered and restarting the sidebar's load from
-            // scratch — the actual cause of it looking permanently stuck
-            // small, not a sizing bug. Binding to the count instead, with
-            // each delegate looking up its own row via index, means a
-            // poll that doesn't change the event count touches none of
-            // the existing delegates (docs: "the following read-only
-            // attached properties are available... index").
-            model: root.allEvents.length
+            PanelActionButton {
+              anchors.left: parent.left
+              anchors.leftMargin: -Style.space(8)
+              anchors.verticalCenter: parent.verticalCenter
+              iconText: "◀"
+              tooltipText: "Previous day"
+              foreground: root.barForeground
+              fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
+              onClicked: root.navigateDay(-1)
+            }
 
             Rectangle {
-              id: rowRect
-              required property int index
-              readonly property var modelData: root.allEvents[index]
-              width: mainColumn.width
-              height: rowContent.implicitHeight + Style.space(10)
+              id: dayNavCenter
+              anchors.horizontalCenter: parent.horizontalCenter
+              width: Style.space(160)
+              height: dayNavLabel.implicitHeight + Style.space(10)
               radius: Style.cornerRadius
-              readonly property string kind: root.proximityKind(modelData)
-              readonly property color kindColor: root.proximityColor(modelData, kind)
-              readonly property bool joinable: !!modelData.conference_uri
-              readonly property bool hasNotes: !!modelData.notes_path
-              readonly property bool interactive: joinable || hasNotes
-              color: rowMouse.containsMouse && interactive
+              color: dayNavMouse.containsMouse
                 ? Style.hoverFillFor(root.barForeground, Color.accent)
                 : "transparent"
 
-              Row {
-                id: rowContent
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.leftMargin: root.contentInset
-                anchors.rightMargin: root.contentInset
-                anchors.verticalCenter: parent.verticalCenter
-                spacing: Style.space(10)
-
-                Text {
-                  text: root.formatRange(rowRect.modelData)
-                  textFormat: Text.PlainText
-                  color: rowRect.kindColor
-                  font.family: root.bar ? root.bar.fontFamily : Style.font.family
-                  font.pixelSize: Style.font.bodySmall
-                  width: Style.space(84)
-                }
-                Text {
-                  text: root.displayTitle(rowRect.modelData.title)
-                  textFormat: Text.PlainText
-                  color: rowRect.kind === "past" ? Qt.darker(root.barForeground, 1.8) : root.barForeground
-                  font.family: root.bar ? root.bar.fontFamily : Style.font.family
-                  font.pixelSize: Style.font.body
-                  elide: Text.ElideRight
-                  width: rowContent.width - Style.space(84) - Style.space(10)
-                    - (rowRect.joinable ? Style.space(20) : 0)
-                }
-                Text {
-                  visible: rowRect.joinable
-                  text: "↗"
-                  color: rowRect.kindColor
-                  font.family: root.bar ? root.bar.fontFamily : Style.font.family
-                  font.pixelSize: Style.font.body
-                }
+              Text {
+                id: dayNavLabel
+                anchors.centerIn: parent
+                textFormat: Text.PlainText
+                horizontalAlignment: Text.AlignHCenter
+                text: root.formatDayLabel(root.effectiveDateIso)
+                color: root.barForeground
+                font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                font.pixelSize: Style.font.body
               }
 
               MouseArea {
-                id: rowMouse
+                id: dayNavMouse
                 anchors.fill: parent
-                hoverEnabled: rowRect.interactive
-                enabled: rowRect.interactive
-                cursorShape: rowRect.joinable ? Qt.PointingHandCursor : Qt.ArrowCursor
-                onClicked: if (rowRect.joinable) root.joinEvent(rowRect.modelData)
-                onEntered: if (rowRect.hasNotes) root.setHoveredEvent(rowRect.modelData)
-                onExited: root.requestCloseHover()
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.jumpToToday()
+              }
+            }
+
+            PanelActionButton {
+              anchors.right: parent.right
+              anchors.rightMargin: -Style.space(8)
+              anchors.verticalCenter: parent.verticalCenter
+              iconText: "▶"
+              tooltipText: "Next day"
+              foreground: root.barForeground
+              fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
+              onClicked: root.navigateDay(1)
+            }
+          }
+
+          // Shown exactly while dayContent below is faded out for a browsed-
+          // day fetch in flight — a plain fade to blank read as "nothing is
+          // happening" rather than "this is loading". Given a fixed,
+          // roomy-ish height of its own (rather than sizing to the single
+          // line of text) and centered within it, so the popup doesn't
+          // visibly collapse-then-reexpand on every navigation the way it
+          // would if this state took near-zero height like dayContent's
+          // empty Repeater does.
+          Item {
+            visible: !root.displayedLoaded && root.displayedFetchError === ""
+            width: parent.width
+            height: Style.space(120)
+
+            Text {
+              anchors.centerIn: parent
+              text: "Loading…"
+              textFormat: Text.PlainText
+              color: Qt.darker(root.barForeground, 1.5)
+              font.family: root.bar ? root.bar.fontFamily : Style.font.family
+              font.pixelSize: Style.font.bodySmall
+              font.italic: true
+            }
+          }
+
+          // ---- The browsed day's content: error/empty text and the agenda
+          //      rows. Fades out the moment navigation clears displayedLoaded
+          //      (see startBrowseFetch/refreshBrowsedDay) and back in once
+          //      the new day's data lands, instead of ever showing one day's
+          //      rows under another day's label.
+          Column {
+            id: dayContent
+            width: parent.width
+            spacing: Style.space(8)
+            opacity: root.displayedLoaded || root.displayedFetchError !== "" ? 1 : 0
+            Behavior on opacity { NumberAnimation { duration: 200 } }
+
+            Text {
+              visible: root.displayedFetchError !== ""
+              width: parent.width
+              text: (root.viewingToday ? "Last refresh failed: " : "Couldn't load this day: ") + root.displayedFetchError
+              textFormat: Text.PlainText
+              wrapMode: Text.WordWrap
+              color: root.bar ? root.bar.urgent : Color.urgent
+              font.family: root.bar ? root.bar.fontFamily : Style.font.family
+              font.pixelSize: Style.font.bodySmall
+            }
+
+            Text {
+              visible: root.displayedLoaded && root.displayedFetchError === "" && root.displayedEvents.length === 0
+              text: root.viewingToday ? "No events today." : "No events on this day."
+              textFormat: Text.PlainText
+              color: Qt.darker(root.barForeground, 1.5)
+              font.family: root.bar ? root.bar.fontFamily : Style.font.family
+              font.pixelSize: Style.font.bodySmall
+              font.italic: true
+            }
+
+            Repeater {
+              // Not `model: root.displayedEvents` — a JS-array model has no
+              // per-item identity, so Qt Quick can't tell an unchanged row
+              // from a changed one: ANY reassignment of the array (which
+              // every calendar poll does, even when the events are byte-
+              // identical to the last poll) destroys and recreates every
+              // single delegate. Confirmed directly via logging: on a
+              // stationary hover, "allEvents RE-EVALUATED" fired every
+              // ~12s from routine polling alone, and each time reset the
+              // hovered row's MouseArea to a freshly-created instance,
+              // re-firing onEntered and restarting the sidebar's load from
+              // scratch — the actual cause of it looking permanently stuck
+              // small, not a sizing bug. Binding to the count instead, with
+              // each delegate looking up its own row via index, means a
+              // poll that doesn't change the event count touches none of
+              // the existing delegates (docs: "the following read-only
+              // attached properties are available... index").
+              model: root.displayedEvents.length
+
+              Rectangle {
+                id: rowRect
+                required property int index
+                readonly property var modelData: root.displayedEvents[index]
+                width: mainColumn.width
+                height: rowContent.implicitHeight + Style.space(10)
+                radius: Style.cornerRadius
+                readonly property string kind: root.proximityKind(modelData)
+                readonly property color kindColor: root.proximityColor(modelData, kind)
+                readonly property bool joinable: !!modelData.conference_uri
+                readonly property bool hasNotes: !!modelData.notes_path
+                readonly property bool interactive: joinable || hasNotes
+                color: rowMouse.containsMouse && interactive
+                  ? Style.hoverFillFor(root.barForeground, Color.accent)
+                  : "transparent"
+
+                Row {
+                  id: rowContent
+                  anchors.left: parent.left
+                  anchors.right: parent.right
+                  anchors.leftMargin: root.contentInset
+                  anchors.rightMargin: root.contentInset
+                  anchors.verticalCenter: parent.verticalCenter
+                  spacing: Style.space(10)
+
+                  Text {
+                    text: root.formatRange(rowRect.modelData)
+                    textFormat: Text.PlainText
+                    color: rowRect.kindColor
+                    font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                    font.pixelSize: Style.font.bodySmall
+                    width: Style.space(84)
+                  }
+                  Text {
+                    text: root.displayTitle(rowRect.modelData.title)
+                    textFormat: Text.PlainText
+                    color: rowRect.kind === "past" ? Qt.darker(root.barForeground, 1.8) : root.barForeground
+                    font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                    font.pixelSize: Style.font.body
+                    elide: Text.ElideRight
+                    width: rowContent.width - Style.space(84) - Style.space(10)
+                      - (rowRect.joinable ? Style.space(20) : 0)
+                  }
+                  Text {
+                    visible: rowRect.joinable
+                    text: "↗"
+                    color: rowRect.kindColor
+                    font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                    font.pixelSize: Style.font.body
+                  }
+                }
+
+                MouseArea {
+                  id: rowMouse
+                  anchors.fill: parent
+                  hoverEnabled: rowRect.interactive
+                  enabled: rowRect.interactive
+                  cursorShape: rowRect.joinable ? Qt.PointingHandCursor : Qt.ArrowCursor
+                  onClicked: if (rowRect.joinable) root.joinEvent(rowRect.modelData)
+                  onEntered: if (rowRect.hasNotes) root.setHoveredEvent(rowRect.modelData)
+                  onExited: root.requestCloseHover()
+                }
               }
             }
           }
@@ -683,9 +985,10 @@ Panel {
           }
 
           // ---- Pinned "start a new meeting" affordance (AG-10a): an ad-hoc
-          //      meeting, not tied to any calendar event. Pinned at the
-          //      bottom, below the agenda — putting actions above a section
-          //      titled "TODAY'S AGENDA" read as if they were part of it.
+          //      meeting, not tied to any calendar event, and — unlike the
+          //      agenda above it — entirely unaffected by day navigation.
+          //      Pinned at the bottom, below the agenda, so it doesn't read
+          //      as part of whichever day is currently browsed.
           Rectangle {
             id: newMeetingRow
             width: parent.width
@@ -863,9 +1166,9 @@ Panel {
         Column {
           id: summaryColumn
           // No extra x/y/width inset beyond the popup's own card padding —
-          // matching mainColumn (the main "TODAY'S AGENDA" popup) below,
-          // which relies solely on that same built-in padding rather than
-          // adding a Column-level offset on top of it.
+          // matching mainColumn (the main day-agenda popup) below, which
+          // relies solely on that same built-in padding rather than adding
+          // a Column-level offset on top of it.
           width: summaryScroll.width
           spacing: Style.space(8)
 
