@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from backend.docs import extract_tab_text, find_tab, tab_url
+from backend.docs import extract_tab_html, extract_tab_text, tab_url
 
 TIMEZONE = ZoneInfo("Europe/Berlin")
 MEETINGS_DIR = Path.home() / "Documents" / "meetings"
@@ -155,7 +155,11 @@ def select_current_and_next(events: list[dict], now: datetime) -> tuple[dict | N
 
 # --- JSON contract ---------------------------------------------------
 
-def event_to_json(event: dict) -> dict:
+def event_to_json(
+    event: dict,
+    notes_paths: dict[str, str] | None = None,
+    notes_html_paths: dict[str, str] | None = None,
+) -> dict:
     start_field = event["start"]
     end_field = event.get("end", {})
     start = start_field.get("dateTime") or f"{start_field['date']}T00:00:00"
@@ -169,10 +173,25 @@ def event_to_json(event: dict) -> dict:
         "location": event.get("location") or "",
         "conference_uri": resolved_conference_uri(event),
         "html_link": event.get("htmlLink"),
+        # Path to this poll's Markdown note (see save_note_file), or null if
+        # this event has no Gemini notes. Lets a consumer (e.g. the bar
+        # widget's hover sidebar) read the Summary/Transcript sections
+        # straight off disk without re-deriving our file-naming scheme.
+        "notes_path": (notes_paths or {}).get(event["id"]),
+        # Same note, rendered as inline-styled HTML instead of Markdown —
+        # written alongside the .md file (see save_note_file). Qt's
+        # Text.MarkdownText renders Markdown with zero block-level margins
+        # (QTBUG-75662); this sidecar exists purely so a QML consumer can
+        # render via Text.RichText instead and actually get spacing.
+        "notes_html_path": (notes_html_paths or {}).get(event["id"]),
     }
 
 
-def build_events_payload(events: list[dict]) -> dict:
+def build_events_payload(
+    events: list[dict],
+    notes_paths: dict[str, str] | None = None,
+    notes_html_paths: dict[str, str] | None = None,
+) -> dict:
     now = datetime.now(TIMEZONE)
     current, next_event = select_current_and_next(events, now)
     return {
@@ -182,7 +201,7 @@ def build_events_payload(events: list[dict]) -> dict:
         "next": next_event["id"] if next_event else None,
         "meeting_new_url": MEETING_NEW_URL,
         "meeting_overview_url": MEETING_OVERVIEW_URL,
-        "events": [event_to_json(e) for e in events],
+        "events": [event_to_json(e, notes_paths, notes_html_paths) for e in events],
     }
 
 
@@ -211,21 +230,37 @@ def yaml_str(value: str) -> str:
 
 
 def fetch_note_tabs(document_id: str, docs_service) -> dict:
-    """The API-calling half of note-writing: pull the Notes/Transcript tabs'
+    """The API-calling half of note-writing: pull the summary/detail tabs'
     text and tab-specific URLs. Kept separate from save_note_file() so a
     caller can time API-retrieval and disk-I/O separately.
+
+    Matched positionally (tabs[0]/tabs[1]), not by exact title — Google
+    names these differently depending on whether full transcription was
+    enabled for the call: "Notes"/"Transcript" when it was, "Quick
+    notes"/"Full notes" when it wasn't (confirmed directly: same-shaped
+    doc, different tab titles, for two real meetings). Tab order is stable
+    (summary first) even though the title isn't, so position is the
+    reliable signal here, not title matching against an ever-growing list
+    of Google's naming variants.
     """
     doc = docs_service.documents().get(
         documentId=document_id, includeTabsContent=True
     ).execute()
 
-    notes_tab = find_tab(doc, "Notes")
-    transcript_tab = find_tab(doc, "Transcript")
+    tabs = doc.get("tabs", [])
+    notes_tab = tabs[0] if len(tabs) > 0 else None
+    transcript_tab = tabs[1] if len(tabs) > 1 else None
 
     return {
-        "summary_text": extract_tab_text(notes_tab).strip() if notes_tab else "(no notes tab found)",
+        "summary_text": extract_tab_text(notes_tab).strip() if notes_tab else "(no summary available)",
         "transcript_text": (
             extract_tab_text(transcript_tab).strip() if transcript_tab else "(no transcript available)"
+        ),
+        "summary_html": (
+            extract_tab_html(notes_tab).strip() if notes_tab else "<p>(no summary available)</p>"
+        ),
+        "transcript_html": (
+            extract_tab_html(transcript_tab).strip() if transcript_tab else "<p>(no transcript available)</p>"
         ),
         "notes_summary_link": (
             tab_url(document_id, notes_tab["tabProperties"]["tabId"]) if notes_tab else None
@@ -236,14 +271,16 @@ def fetch_note_tabs(document_id: str, docs_service) -> dict:
     }
 
 
-def save_note_file(event: dict, tabs: dict) -> Path | None:
-    """The disk-writing half: render and write the Markdown file. Returns
-    None for an all-day event (no meaningful meeting time to file it
-    under) — shouldn't happen in practice since callers already skip those.
+def save_note_file(event: dict, tabs: dict) -> tuple[Path, Path] | tuple[None, None]:
+    """The disk-writing half: render and write the Markdown file, plus an
+    HTML sidecar (same stem, .html) for the bar widget's hover sidebar (see
+    notes_html_path). Returns (None, None) for an all-day event (no
+    meaningful meeting time to file it under) — shouldn't happen in practice
+    since callers already skip those.
     """
     start_raw = event.get("start", {}).get("dateTime")
     if not start_raw:
-        return None
+        return None, None
 
     start_dt = datetime.fromisoformat(start_raw).astimezone(TIMEZONE)
     end_raw = event.get("end", {}).get("dateTime")
@@ -281,7 +318,18 @@ def save_note_file(event: dict, tabs: dict) -> Path | None:
     )
 
     note_path.write_text(body)
-    return note_path
+
+    html_path = note_path.with_suffix(".html")
+    html_body = (
+        "<h2>Summary</h2>\n"
+        + tabs["summary_html"]
+        + "\n<h2>Transcript</h2>\n"
+        + tabs["transcript_html"]
+        + "\n"
+    )
+    html_path.write_text(html_body)
+
+    return note_path, html_path
 
 
 # --- Orchestration ------------------------------------------------------
@@ -312,20 +360,21 @@ def process_day(
 
     results = []
     for event in events:
+        event_id = event["id"]
         title = event.get("summary", "(untitled)")
         interval = format_interval(event)
 
         if is_all_day(event):
-            results.append({"title": title, "interval": interval, "status": "all day"})
+            results.append({"id": event_id, "title": title, "interval": interval, "status": "all day"})
             continue
 
         if not has_meeting(event):
-            results.append({"title": title, "interval": interval, "status": "no meeting"})
+            results.append({"id": event_id, "title": title, "interval": interval, "status": "no meeting"})
             continue
 
         document_id = gemini_notes_document_id(event)
         if not document_id:
-            results.append({"title": title, "interval": interval, "status": "no notes"})
+            results.append({"id": event_id, "title": title, "interval": interval, "status": "no notes"})
             continue
 
         try:
@@ -334,12 +383,16 @@ def process_day(
             timings["api_seconds"] += time.monotonic() - t0
 
             t0 = time.monotonic()
-            save_note_file(event, tabs)
+            note_path, html_path = save_note_file(event, tabs)
             timings["disk_seconds"] += time.monotonic() - t0
         except Exception as e:
-            results.append({"title": title, "interval": interval, "status": f"failed: {e}"})
+            results.append({"id": event_id, "title": title, "interval": interval, "status": f"failed: {e}"})
             continue
 
-        results.append({"title": title, "interval": interval, "status": "saved"})
+        results.append({
+            "id": event_id, "title": title, "interval": interval, "status": "saved",
+            "notes_path": str(note_path) if note_path else None,
+            "notes_html_path": str(html_path) if html_path else None,
+        })
 
     return events, results, timings

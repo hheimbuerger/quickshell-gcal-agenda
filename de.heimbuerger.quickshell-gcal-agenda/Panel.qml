@@ -97,7 +97,36 @@ Panel {
 
   readonly property bool loaded: root.eventsData !== null
   readonly property bool hasError: root.fetchError !== ""
-  readonly property var allEvents: root.loaded && root.eventsData.events ? root.eventsData.events : []
+
+  // ---- TEMPORARY prototype aid — remove debugInjectFakeEvent, debugFakeEvent,
+  //      and this override once the hover-sidebar layout is settled. Lets the
+  //      sidebar be tested without a real notes-bearing appointment on the
+  //      calendar: a synthetic row spanning "now", pointing at placeholder
+  //      HTML on disk, exercising the exact same hover -> notes_html_path ->
+  //      cat -> render pipeline a real event would.
+  readonly property bool debugInjectFakeEvent: true
+  readonly property var debugFakeEvent: {
+    var now = new Date()
+    var start = new Date(now.getTime() - 15 * 60000)
+    var end = new Date(now.getTime() + 15 * 60000)
+    return {
+      id: "debug-fake-event",
+      title: "Prototype Sidebar Demo",
+      start: start.toISOString(),
+      end: end.toISOString(),
+      all_day: false,
+      location: "",
+      conference_uri: "https://meet.google.com/xxx-xxxx-xxx",
+      html_link: "",
+      notes_path: "/tmp/gcal-agenda-debug/debug-fake-notes.md",
+      notes_html_path: "/tmp/gcal-agenda-debug/debug-fake-notes.html"
+    }
+  }
+
+  readonly property var allEvents: {
+    var events = root.loaded && root.eventsData.events ? root.eventsData.events : []
+    return root.debugInjectFakeEvent ? events.concat([root.debugFakeEvent]) : events
+  }
 
   function findEvent(id) {
     if (!id) return null
@@ -375,13 +404,127 @@ Panel {
     onTriggered: if (!meetingWindowProc.running) meetingWindowProc.running = true
   }
 
+  // ---- Hover sidebar: reads the Gemini "Summary" section straight off the
+  //      HTML sidecar gcal-agenda-cli already wrote (event.notes_html_path,
+  //      next to the .md note itself), rather than carrying summary text in
+  //      the polled JSON — that stays lean since most events aren't hovered
+  //      most of the time. HTML rather than the .md file itself because
+  //      Qt's Text.MarkdownText renders with zero block-level margins
+  //      (QTBUG-75662, confirmed via web research, not a Quickshell bug);
+  //      the .html sidecar has the same content with inline margin styles,
+  //      rendered here via Text.RichText instead.
+  property var hoveredEvent: null
+  property string hoveredSummaryHtml: ""
+  readonly property bool hoveredNotesAvailable: !!(root.hoveredEvent && root.hoveredEvent.notes_html_path)
+
+  function setHoveredEvent(event) {
+    hoverCloseTimer.stop()
+    if (root.hoveredEvent === event) return
+    root.hoveredEvent = event
+    root.hoveredSummaryHtml = ""
+    hoverLoadTimer.restart()
+  }
+
+  // Debounced rather than immediate on exit, so moving the mouse from a row
+  // into the sidebar itself (to scroll/read it) doesn't flicker-close it —
+  // both the row's and the sidebar's MouseAreas call this on exit, and
+  // either one entering again cancels it.
+  function requestCloseHover() {
+    hoverCloseTimer.restart()
+  }
+
+  function extractSummarySection(fileText) {
+    var marker = "<h2>Summary</h2>"
+    var start = fileText.indexOf(marker)
+    if (start === -1) return "<i>(no summary found)</i>"
+    var rest = fileText.substring(start + marker.length)
+    var endMarker = rest.indexOf("<h2>Transcript</h2>")
+    var summary = endMarker === -1 ? rest : rest.substring(0, endMarker)
+    return summary.trim()
+  }
+
+  function loadSummaryFor(event) {
+    if (!event || !event.notes_html_path || summaryProc.running) return
+    summaryProc.targetPath = event.notes_html_path
+    summaryProc.command = ["bash", "-lc", "cat " + Util.shellQuote(event.notes_html_path)]
+    summaryProc.running = true
+  }
+
+  Timer {
+    id: hoverCloseTimer
+    // Confirmed the sidebar's own nested MouseArea.onEntered isn't
+    // reliably canceling this (it kept closing on a roughly fixed
+    // schedule regardless of pointer position inside the sidebar) —
+    // rather than trust that further, this checks PopupCard's own
+    // `containsMouse` (a HoverHandler on the card itself, the mechanism
+    // the framework exposes for exactly this) before actually closing,
+    // and keeps re-arming instead of closing while it's still true.
+    interval: 300
+    onTriggered: {
+      if (sidebarPanel.containsMouse) {
+        hoverCloseTimer.restart()
+        return
+      }
+      root.hoveredEvent = null
+      root.hoveredSummaryHtml = ""
+    }
+  }
+
+  // Debounced so quickly sweeping the mouse across several rows doesn't
+  // spawn a `cat` per row passed over — only the row you actually settle on.
+  Timer {
+    id: hoverLoadTimer
+    interval: 200
+    onTriggered: root.loadSummaryFor(root.hoveredEvent)
+  }
+
+  Process {
+    id: summaryProc
+    property string targetPath: ""
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        // Stale result (hover moved on before this finished) — drop it.
+        if (!root.hoveredEvent || root.hoveredEvent.notes_html_path !== summaryProc.targetPath) return
+        root.hoveredSummaryHtml = root.extractSummarySection(String(text || ""))
+      }
+    }
+  }
+
+  // Invisible marker, offset from the bar icon by exactly this panel's own
+  // fixed width + a gap, so the sidebar KeyboardPanel below (anchored to
+  // this marker instead of the bar icon) resolves to sitting immediately
+  // right of this one — see PROTOTYPE note on `sidebarPanel` below for why
+  // this exists instead of just widening this panel.
+  Item {
+    id: sidebarAnchorMarker
+    parent: root.anchorItem
+    // KeyboardPanel's anchor-relative "top" branch CENTERS the popup on
+    // the anchor point (x = anchorX + anchorWidth/2 - contentWidth/2), it
+    // doesn't left-align to it — this marker has zero width, so its own
+    // "anchorWidth/2" term is zero and the sidebar centers exactly on
+    // wherever this marker's x is. To make the sidebar's *left edge* land
+    // at panel's right edge + gap, the marker has to sit half the
+    // sidebar's own width further right than that: offset = (this panel's
+    // own anchorItem's width)/2 [to clear the button itself, matching
+    // `panel`'s own centering] + panel's width/2 + sidebar's width/2 (so
+    // the sidebar's center, not edge, lands panel-width+gap away) + gap.
+    // Got this wrong the first time (used a plain anchorItem.width + gap,
+    // which centers the sidebar overlapping panel's own top edge instead
+    // of beside it) — this is the corrected version, still unverified
+    // beyond one screenshot.
+    x: root.anchorItem ? (root.anchorItem.width / 2 + Style.space(400) + Style.space(8)) : 0
+    y: 0
+    width: 0
+    height: root.anchorItem ? root.anchorItem.height : 0
+  }
+
   KeyboardPanel {
     id: panel
     anchorItem: root.anchorItem
     owner: root.barIdentity
     bar: root.bar
     open: root.opened
-    centerOnBar: true
     focusTarget: keyCatcher
     contentWidth: panel.fittedContentWidth(Style.space(400))
     contentHeight: panel.fittedContentHeight(Math.min(mainColumn.implicitHeight, Style.space(480)))
@@ -445,7 +588,9 @@ Panel {
               readonly property string kind: root.proximityKind(modelData)
               readonly property color kindColor: root.proximityColor(modelData, kind)
               readonly property bool joinable: !!modelData.conference_uri
-              color: rowMouse.containsMouse && joinable
+              readonly property bool hasNotes: !!modelData.notes_path
+              readonly property bool interactive: joinable || hasNotes
+              color: rowMouse.containsMouse && interactive
                 ? Style.hoverFillFor(root.barForeground, Color.accent)
                 : "transparent"
 
@@ -488,10 +633,12 @@ Panel {
               MouseArea {
                 id: rowMouse
                 anchors.fill: parent
-                hoverEnabled: rowRect.joinable
-                enabled: rowRect.joinable
+                hoverEnabled: rowRect.interactive
+                enabled: rowRect.interactive
                 cursorShape: rowRect.joinable ? Qt.PointingHandCursor : Qt.ArrowCursor
-                onClicked: root.joinEvent(rowRect.modelData)
+                onClicked: if (rowRect.joinable) root.joinEvent(rowRect.modelData)
+                onEntered: if (rowRect.hasNotes) root.setHoveredEvent(rowRect.modelData)
+                onExited: root.requestCloseHover()
               }
             }
           }
@@ -586,6 +733,124 @@ Panel {
           }
         }
       }
+
     }
+  }
+
+  // ---- PROTOTYPE: the hover sidebar as a genuinely separate popup, not a
+  //      resize of `panel` above. Widening `panel` itself (what an earlier
+  //      version of this did) fed back into KeyboardPanel's own
+  //      anchor-relative positioning (cardOrigin depends on contentWidth),
+  //      which moved the hovered row out from under a mouse that never
+  //      moved — closing the hover, shrinking the panel back, moving the
+  //      row back under the cursor, reopening the hover, forever.
+  //
+  //      This is a PopupCard, not a second KeyboardPanel — that was the
+  //      first attempt, and even with positioning fixed (no more visual
+  //      overlap) it still flickered, because KeyboardPanel is a
+  //      PanelWindow that grabs wlr keyboard focus; two of them competing
+  //      for focus is a plausible second, independent source of the same
+  //      symptom. PopupCard (xdg-popup via Quickshell's PopupWindow) with
+  //      triggerMode: "hover" explicitly skips its own HyprlandFocusGrab
+  //      ("so the cursor can move freely" per its own source comment) —
+  //      it never asks for focus at all, so there's nothing for it to
+  //      compete with `panel` over. No `focusTarget`/PanelKeyCatcher
+  //      wrapper needed here since PopupCard doesn't have that property.
+  //
+  //      Positioning (sidebarAnchorMarker, above) is derived, not measured
+  //      against `panel`'s actual resolved position — neither KeyboardPanel
+  //      nor PopupCard expose one. Confirmed correct once already for
+  //      KeyboardPanel's anchor formula; PopupCard's own anchor math is
+  //      "analogous" per its source but not verified identical, so this
+  //      may need the marker offset re-tuned again.
+  PopupCard {
+    id: sidebarPanel
+    anchorItem: sidebarAnchorMarker
+    owner: root.barIdentity
+    bar: root.bar
+    open: root.opened && root.hoveredNotesAvailable
+    triggerMode: "hover"
+    contentWidth: sidebarPanel.fittedContentWidth(Style.space(400))
+    // Not summaryColumn.implicitHeight — confirmed via a standalone QML
+    // repro (Column + a Text child whose textFormat is RichText or
+    // MarkdownText) that Column's own implicitHeight, and its positioning
+    // of later siblings, simply does not update when such a Text's content
+    // changes after creation (only the Text's own implicitHeight updates
+    // correctly). Real Qt/Quick Positioner bug, not specific to our HTML
+    // switch — Markdown reproduced it identically. summaryContentHeight
+    // below sums the two children's own (correctly-updating) implicitHeight
+    // values directly, bypassing Column's for sizing purposes; Column is
+    // still used for the header's layout, which never resizes.
+    readonly property real summaryContentHeight:
+      sectionHeader.implicitHeight + summaryColumn.spacing + summaryText.implicitHeight
+    contentHeight: sidebarPanel.fittedContentHeight(Math.min(sidebarPanel.summaryContentHeight, Style.space(480)))
+
+      // ---- Hover sidebar content: the Gemini "Summary" for whichever row
+      //      is currently hovered (root.hoveredEvent), independently
+      //      scrollable. Its own MouseArea keeps it open while the pointer
+      //      is over it (see requestCloseHover's debounce), so moving from
+      //      the row into this popup to read/scroll it doesn't close it
+      //      mid-transit.
+      Flickable {
+        id: summaryScroll
+        anchors.fill: parent
+        contentWidth: width
+        // summaryColumn is offset by its own `y: Style.space(10)` top
+        // inset, which this has to account for or the Flickable's max
+        // scroll position falls short of the content's actual bottom edge
+        // by exactly that much (confirmed: content was getting cut off
+        // near the end, consistently missing about one inset's worth).
+        // The trailing Style.space(10) is a matching bottom margin. Uses
+        // sidebarPanel.summaryContentHeight, not summaryColumn.implicitHeight
+        // — see the comment on sidebarPanel.contentHeight above.
+        contentHeight: summaryColumn.y + sidebarPanel.summaryContentHeight + Style.space(10)
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        interactive: contentHeight > height
+
+        MouseArea {
+          anchors.fill: parent
+          hoverEnabled: true
+          onEntered: hoverCloseTimer.stop()
+          onExited: root.requestCloseHover()
+        }
+
+        Column {
+          id: summaryColumn
+          width: summaryScroll.width - Style.space(20)
+          x: Style.space(10)
+          y: Style.space(10)
+          spacing: Style.space(8)
+
+          PanelSectionHeader {
+            id: sectionHeader
+            text: "SUMMARY"
+            foreground: root.barForeground
+            fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
+          }
+
+          // Text.MarkdownText rendered headings/paragraphs with zero block
+          // spacing — a real, still-open Qt bug (QTBUG-75662): its Markdown
+          // importer doesn't preserve which block came from which Markdown
+          // element, so a stylesheet has nothing to attach margins to (and
+          // TextEdit.textDocument.defaultStyleSheet doesn't even exist in
+          // QML — confirmed via journalctl, that attempt is what broke the
+          // widget's load entirely before this). Inline style="..."
+          // attributes bypass the bug since QTextHtmlParser reads them
+          // directly, so gcal-agenda-cli now writes an HTML sidecar
+          // (notes_html_path) with inline margins alongside the .md note,
+          // and this renders that instead, via Text.RichText.
+          Text {
+            id: summaryText
+            width: parent.width
+            textFormat: Text.RichText
+            wrapMode: Text.WordWrap
+            text: root.hoveredSummaryHtml.length > 0 ? root.hoveredSummaryHtml : "Loading…"
+            color: root.barForeground
+            font.family: root.bar ? root.bar.fontFamily : Style.font.family
+            font.pixelSize: Style.font.bodySmall
+          }
+        }
+      }
   }
 }

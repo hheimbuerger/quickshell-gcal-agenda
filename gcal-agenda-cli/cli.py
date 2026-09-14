@@ -43,7 +43,9 @@ def cmd_events(args) -> int:
     )
 
     if args.json:
-        payload = calendar_backend.build_events_payload(events)
+        notes_paths = {r["id"]: r["notes_path"] for r in results if r.get("notes_path")}
+        notes_html_paths = {r["id"]: r["notes_html_path"] for r in results if r.get("notes_html_path")}
+        payload = calendar_backend.build_events_payload(events, notes_paths, notes_html_paths)
         print(json.dumps(payload, ensure_ascii=False))
         return 0
 
