@@ -81,7 +81,8 @@ what the plugin polls. Shape:
   "current": "<event id or null>", "next": "<event id or null>",
   "meeting_new_url": "...", "meeting_overview_url": "...",
   "events": [ { "id", "title", "start", "end", "all_day",
-                "location", "conference_uri", "html_link" } ]
+                "location", "conference_uri", "html_link",
+                "notes_path", "notes_html_path", "notes_summary_link" } ]
 }
 ```
 
@@ -99,11 +100,59 @@ what the plugin polls. Shape:
   original gcalcli-era selection logic, ported forward fixed).
 - `conference_uri` is pre-resolved with the `hangoutLink` fallback already
   applied — don't re-apply that fallback in QML.
+- `notes_path`/`notes_html_path` are this poll's Gemini-notes files on disk
+  (see Meeting notes rendering below), or null if the event has no notes.
+  `notes_summary_link` is Google's own deep link to the notes doc's Summary
+  tab (`?tab=t.xxx`), separate from those — it's Google's URL, not a local
+  file, used for the sidebar's "Full notes" link.
 - `title` is the **raw** Calendar summary — no `raw_title` field exists
   because there's nothing to distinguish it from anymore. Title
   normalization is QML's job now (see below).
 - No `calendar` field — the old gcalcli-era contract carried one for
   multi-calendar support; `gcal-agenda-cli` only ever queries `primary`.
+
+## Meeting notes rendering
+
+`gcal-agenda-cli/backend/docs.py` reads the Docs API's structured paragraph
+tree for a Gemini notes tab (there's no Markdown/HTML export mode that's
+tab-aware) and does a one-time simplified flattening into blocks — heading
+level, bullet, or plain, each with runs of text/bold/link — via
+`_parse_tab_blocks`. `extract_tab_text` and `extract_tab_html` are two
+independent renderers over that same block list. `save_note_file` writes
+both: the `.md` (real Markdown, for the file the user reads) and an
+`.html` sidecar (`notes_html_path`) with inline `style="..."` margins,
+specifically for the bar widget's hover sidebar to render via
+`Text.RichText` — `Text.MarkdownText` renders with zero block-level
+margins (`QTBUG-75662`, a real still-open Qt bug: its Markdown importer
+doesn't preserve which block came from which Markdown element, so a
+stylesheet has nothing to attach to; inline HTML styles bypass this since
+`QTextHtmlParser` reads them directly).
+
+Bullets are checkmark-rendered (`✓` in HTML, `- [ ]` GFM task-list syntax
+in Markdown) instead of plain (`•`/`- `) based on whether the paragraph's
+Docs list has an explicit `glyphSymbol` at its nesting level — present
+means an ordinary bullet, absent means Gemini's "Next steps" (action-item)
+list style. This is an **empirical signal, not a documented Docs API
+contract** — the REST API schema (`NestingLevel` in the Docs API v1
+discovery doc) has no "checklist" concept at all; `glyphType` is
+documented as ordered-list-only, `glyphSymbol` as the field that actually
+governs unordered/bullet appearance. Confirmed against two independent
+real Gemini notes documents (both showed the same pattern: the ordinary
+discussion bullets' list has `glyphSymbol: "●"`, the "Next steps" list has
+none), but if a future note's action-item list ever does carry a
+`glyphSymbol`, it'll just render as an ordinary bullet — accepted
+degradation, not a crash.
+
+The rendered glyph is an **open box** (`☐`), not a checkmark — confirmed by
+dumping a full raw "Next steps" paragraph end to end that there's no
+checked/unchecked field anywhere in the structure (no `strikethrough`,
+nothing else), and these are freshly-generated suggestions Gemini never
+marks done itself, so a checkmark would claim a completion state that was
+never actually determined.
+
+Use `dev-tools/preview_html.py` to check a rendering change (spacing,
+glyphs, margins) against real or synthetic HTML without needing a running
+Quickshell session or a real hover — see its own docstring.
 
 ## Title normalization
 

@@ -159,6 +159,7 @@ def event_to_json(
     event: dict,
     notes_paths: dict[str, str] | None = None,
     notes_html_paths: dict[str, str] | None = None,
+    notes_summary_links: dict[str, str] | None = None,
 ) -> dict:
     start_field = event["start"]
     end_field = event.get("end", {})
@@ -184,6 +185,10 @@ def event_to_json(
         # (QTBUG-75662); this sidecar exists purely so a QML consumer can
         # render via Text.RichText instead and actually get spacing.
         "notes_html_path": (notes_html_paths or {}).get(event["id"]),
+        # The Google Docs deep link to the actual Gemini notes tab, for a
+        # "full meeting notes" link — separate from notes_path/
+        # notes_html_path, which are our own local files, not Google's URL.
+        "notes_summary_link": (notes_summary_links or {}).get(event["id"]),
     }
 
 
@@ -191,6 +196,7 @@ def build_events_payload(
     events: list[dict],
     notes_paths: dict[str, str] | None = None,
     notes_html_paths: dict[str, str] | None = None,
+    notes_summary_links: dict[str, str] | None = None,
 ) -> dict:
     now = datetime.now(TIMEZONE)
     current, next_event = select_current_and_next(events, now)
@@ -201,7 +207,7 @@ def build_events_payload(
         "next": next_event["id"] if next_event else None,
         "meeting_new_url": MEETING_NEW_URL,
         "meeting_overview_url": MEETING_OVERVIEW_URL,
-        "events": [event_to_json(e, notes_paths, notes_html_paths) for e in events],
+        "events": [event_to_json(e, notes_paths, notes_html_paths, notes_summary_links) for e in events],
     }
 
 
@@ -393,6 +399,7 @@ def process_day(
             "id": event_id, "title": title, "interval": interval, "status": "saved",
             "notes_path": str(note_path) if note_path else None,
             "notes_html_path": str(html_path) if html_path else None,
+            "notes_summary_link": tabs["notes_summary_link"],
         })
 
     return events, results, timings

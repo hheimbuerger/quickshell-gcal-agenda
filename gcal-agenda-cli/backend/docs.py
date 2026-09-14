@@ -56,10 +56,29 @@ def _parse_paragraph_runs(paragraph: dict) -> list[dict]:
     return runs
 
 
+def _bullet_glyph(bullet: dict, lists: dict) -> str | None:
+    """The literal bullet character Docs would render for this paragraph, or
+    None if the list has no explicit one — which is exactly how a Docs
+    "checklist" (as opposed to a plain bulleted list) is encoded: confirmed
+    directly against a real Gemini notes doc, where the ordinary "Discussion"
+    bullets' list carries glyphSymbol "●", while the checklist-styled "Next
+    steps" list has no glyphSymbol at all (glyphType GLYPH_TYPE_UNSPECIFIED,
+    same as the plain list's OTHER nesting levels — glyphSymbol presence is
+    the actual signal, not glyphType).
+    """
+    level_defs = lists.get(bullet.get("listId"), {}).get("listProperties", {}).get("nestingLevels", [])
+    nesting_level = bullet.get("nestingLevel", 0)
+    if nesting_level >= len(level_defs):
+        return None
+    return level_defs[nesting_level].get("glyphSymbol")
+
+
 def _parse_tab_blocks(tab: dict) -> list[dict]:
     """Simplified structured extraction: each Docs API paragraph becomes one
-    block — {"level": 1-6 or None, "bullet": bool, "runs": [...]}."""
+    block — {"level": 1-6 or None, "bullet": bool, "checklist": bool,
+    "glyph": str | None, "runs": [...]}."""
     content = tab.get("documentTab", {}).get("body", {}).get("content", [])
+    lists = tab.get("documentTab", {}).get("lists", {})
     blocks = []
     for element in content:
         paragraph = element.get("paragraph")
@@ -69,9 +88,13 @@ def _parse_tab_blocks(tab: dict) -> list[dict]:
         if not "".join(r["text"] for r in runs).strip():
             continue
         style_type = paragraph.get("paragraphStyle", {}).get("namedStyleType", "")
+        bullet = paragraph.get("bullet")
+        glyph = _bullet_glyph(bullet, lists) if bullet else None
         blocks.append({
             "level": HEADING_LEVEL.get(style_type),
-            "bullet": paragraph.get("bullet") is not None,
+            "bullet": bullet is not None,
+            "checklist": bullet is not None and glyph is None,
+            "glyph": glyph,
             "runs": runs,
         })
     return blocks
@@ -98,7 +121,12 @@ def _block_markdown(block: dict) -> str:
     if block["level"]:
         return "#" * block["level"] + " " + text
     if block["bullet"]:
-        return "- " + text
+        # GFM task-list syntax for a genuine Docs checklist item, a plain
+        # dash for an ordinary bullet — see _bullet_glyph for how that's told
+        # apart. Left unchecked ("[ ]", never "[x]") since Docs doesn't
+        # expose a checked/unchecked state through this API in the first
+        # place, only that the item is checklist-styled at all.
+        return ("- [ ] " if block["checklist"] else "- ") + text
     return text
 
 
@@ -137,7 +165,7 @@ def _run_html(run: dict) -> str:
     return text
 
 
-def _block_html(block: dict) -> str:
+def _block_html(block: dict, is_last_of_run: bool = False) -> str:
     inner = "".join(_run_html(r) for r in block["runs"])
     # Docs terminates a paragraph's last run with a trailing "\n" (the same
     # one Markdown's final block-level .strip() absorbs) — without an
@@ -152,24 +180,30 @@ def _block_html(block: dict) -> str:
         margin_top = "18px" if n <= 2 else "12px"
         return f'<h{n} style="margin:{margin_top} 0 6px 0;">{inner}</h{n}>'
     if block["bullet"]:
-        return f'<li style="margin-bottom:4px;">{inner}</li>'
+        margin_bottom = "10px" if is_last_of_run else "4px"
+        # An open box, not a checkmark: the paragraph structure carries no
+        # checked/unchecked field anywhere (confirmed directly — dumped a
+        # full raw "Next steps" paragraph, nothing beyond listId/textStyle),
+        # and these are freshly-generated suggestions, not an interactive
+        # checklist state the user has acted on — a checkmark would claim
+        # completion that was never actually determined.
+        marker = "&#x2610;" if block["checklist"] else _html.escape(block["glyph"] or "•")
+        return f'<p style="margin:0 0 {margin_bottom} 0; padding-left:20px;">{marker}&nbsp; {inner}</p>'
     return f'<p style="margin:0 0 10px 0;">{inner}</p>'
 
 
 def extract_tab_html(tab: dict) -> str:
+    # Not native <ul>/<li> — rendered manually so the checkmark-vs-plain-
+    # bullet choice above (see _bullet_glyph) has somewhere to go; also
+    # sidesteps relying on Qt's rich-text engine supporting <ul>
+    # list-style-type overrides at all. A manual
+    # checkmark-prefixed <p> also sidesteps relying on Qt's rich-text engine
+    # supporting <ul> list-style-type overrides at all.
     blocks = _parse_tab_blocks(tab)
     parts = []
-    in_list = False
-    for block in blocks:
-        if block["bullet"] and not in_list:
-            parts.append('<ul style="margin:0 0 10px 0; padding-left:20px;">')
-            in_list = True
-        elif not block["bullet"] and in_list:
-            parts.append("</ul>")
-            in_list = False
-        parts.append(_block_html(block))
-    if in_list:
-        parts.append("</ul>")
+    for i, block in enumerate(blocks):
+        is_last_of_run = block["bullet"] and (i + 1 >= len(blocks) or not blocks[i + 1]["bullet"])
+        parts.append(_block_html(block, is_last_of_run))
     return "".join(parts)
 
 

@@ -84,6 +84,13 @@ Panel {
   readonly property int refreshIntervalSeconds: 60
   // How a chromium-meeting window's presence is polled (see meetingWindowOpen).
   readonly property int meetingWindowPollSeconds: 10
+  // The one shared left/right inset rule for BOTH popups' actual content
+  // (an agenda row's own text, the meeting-notes body) — deliberately
+  // separate from whatever card padding the popup itself already applies,
+  // and deliberately the single place this number lives, so the two
+  // popups can't drift out of alignment with each other again the way
+  // they did when the sidebar had its own separately-tuned inset.
+  readonly property int contentInset: Style.space(10)
 
   // ---- Data. `eventsData` only ever gets replaced by a successful fetch —
   //      a script-reported error (AG-D5) sets `fetchError` but leaves the
@@ -98,34 +105,45 @@ Panel {
   readonly property bool loaded: root.eventsData !== null
   readonly property bool hasError: root.fetchError !== ""
 
-  // ---- TEMPORARY prototype aid — remove debugInjectFakeEvent, debugFakeEvent,
+  // ---- TEMPORARY prototype aid — remove debugInjectFakeEvent, debugFakeEvents,
   //      and this override once the hover-sidebar layout is settled. Lets the
-  //      sidebar be tested without a real notes-bearing appointment on the
-  //      calendar: a synthetic row spanning "now", pointing at placeholder
-  //      HTML on disk, exercising the exact same hover -> notes_html_path ->
-  //      cat -> render pipeline a real event would.
+  //      sidebar be tested without real notes-bearing appointments on the
+  //      calendar: synthetic rows spanning "now" (offset a few minutes apart
+  //      so they don't overlap), each pointing at placeholder HTML on disk,
+  //      exercising the exact same hover -> notes_html_path -> cat -> render
+  //      pipeline a real event would. Three variants specifically to check
+  //      the short/no-summary case reported as cut off: long content, a
+  //      genuinely short one-liner, and notes_html_path pointing at a file
+  //      that doesn't exist (forcing extractSummarySection's "(no summary
+  //      found)" fallback) — same case a real event would hit if Gemini
+  //      notes hadn't finished generating yet when polled.
   readonly property bool debugInjectFakeEvent: true
-  readonly property var debugFakeEvent: {
+  readonly property var debugFakeEvents: {
     var now = new Date()
-    var start = new Date(now.getTime() - 15 * 60000)
-    var end = new Date(now.getTime() + 15 * 60000)
-    return {
-      id: "debug-fake-event",
-      title: "Prototype Sidebar Demo",
-      start: start.toISOString(),
-      end: end.toISOString(),
-      all_day: false,
-      location: "",
-      conference_uri: "https://meet.google.com/xxx-xxxx-xxx",
-      html_link: "",
-      notes_path: "/tmp/gcal-agenda-debug/debug-fake-notes.md",
-      notes_html_path: "/tmp/gcal-agenda-debug/debug-fake-notes.html"
+    function fake(id, title, offsetMin, notesHtmlPath) {
+      var start = new Date(now.getTime() + offsetMin * 60000)
+      var end = new Date(start.getTime() + 20 * 60000)
+      return {
+        id: id, title: title,
+        start: start.toISOString(), end: end.toISOString(),
+        all_day: false, location: "",
+        conference_uri: "https://meet.google.com/xxx-xxxx-xxx", html_link: "",
+        notes_path: notesHtmlPath.replace(/\.html$/, ".md"),
+        notes_html_path: notesHtmlPath,
+        notes_summary_link: "https://docs.google.com/document/d/fake-doc-id/edit",
+      }
     }
+    var base = "/tmp/gcal-agenda-debug/"
+    return [
+      fake("debug-fake-event-long", "Prototype Sidebar Demo (Long)", -15, base + "debug-fake-notes.html"),
+      fake("debug-fake-event-short", "Prototype Sidebar Demo (Short)", 30, base + "debug-fake-notes-short.html"),
+      fake("debug-fake-event-missing", "Prototype Sidebar Demo (No Summary)", 75, base + "debug-fake-notes-missing.html"),
+    ]
   }
 
   readonly property var allEvents: {
     var events = root.loaded && root.eventsData.events ? root.eventsData.events : []
-    return root.debugInjectFakeEvent ? events.concat([root.debugFakeEvent]) : events
+    return root.debugInjectFakeEvent ? events.concat(root.debugFakeEvents) : events
   }
 
   function findEvent(id) {
@@ -577,11 +595,28 @@ Panel {
           }
 
           Repeater {
-            model: root.allEvents
+            // Not `model: root.allEvents` — a JS-array model has no
+            // per-item identity, so Qt Quick can't tell an unchanged row
+            // from a changed one: ANY reassignment of the array (which
+            // every calendar poll does, even when the events are byte-
+            // identical to the last poll) destroys and recreates every
+            // single delegate. Confirmed directly via logging: on a
+            // stationary hover, "allEvents RE-EVALUATED" fired every
+            // ~12s from routine polling alone, and each time reset the
+            // hovered row's MouseArea to a freshly-created instance,
+            // re-firing onEntered and restarting the sidebar's load from
+            // scratch — the actual cause of it looking permanently stuck
+            // small, not a sizing bug. Binding to the count instead, with
+            // each delegate looking up its own row via index, means a
+            // poll that doesn't change the event count touches none of
+            // the existing delegates (docs: "the following read-only
+            // attached properties are available... index").
+            model: root.allEvents.length
 
             Rectangle {
               id: rowRect
-              required property var modelData
+              required property int index
+              readonly property var modelData: root.allEvents[index]
               width: mainColumn.width
               height: rowContent.implicitHeight + Style.space(10)
               radius: Style.cornerRadius
@@ -598,8 +633,8 @@ Panel {
                 id: rowContent
                 anchors.left: parent.left
                 anchors.right: parent.right
-                anchors.leftMargin: Style.space(10)
-                anchors.rightMargin: Style.space(10)
+                anchors.leftMargin: root.contentInset
+                anchors.rightMargin: root.contentInset
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: Style.space(10)
 
@@ -771,19 +806,23 @@ Panel {
     open: root.opened && root.hoveredNotesAvailable
     triggerMode: "hover"
     contentWidth: sidebarPanel.fittedContentWidth(Style.space(400))
-    // Not summaryColumn.implicitHeight — confirmed via a standalone QML
-    // repro (Column + a Text child whose textFormat is RichText or
-    // MarkdownText) that Column's own implicitHeight, and its positioning
-    // of later siblings, simply does not update when such a Text's content
-    // changes after creation (only the Text's own implicitHeight updates
-    // correctly). Real Qt/Quick Positioner bug, not specific to our HTML
-    // switch — Markdown reproduced it identically. summaryContentHeight
-    // below sums the two children's own (correctly-updating) implicitHeight
-    // values directly, bypassing Column's for sizing purposes; Column is
-    // still used for the header's layout, which never resizes.
-    readonly property real summaryContentHeight:
-      sectionHeader.implicitHeight + summaryColumn.spacing + summaryText.implicitHeight
-    contentHeight: sidebarPanel.fittedContentHeight(Math.min(sidebarPanel.summaryContentHeight, Style.space(480)))
+    // Always the full cap, regardless of actual content — never a value
+    // derived from summaryText's own implicitHeight. This popup is a real
+    // xdg_popup Wayland surface, and confirmed via extensive live testing
+    // (isolated QML repros, property-level logging, and matching screen
+    // captures taken at the exact moment the log showed the "correct"
+    // resolved height): once such a surface is mapped, nothing — not a
+    // reactive implicitHeight binding, not an explicit reposition() call
+    // (which does send a real xdg_popup.reposition() request with an
+    // updated size, confirmed by reading Quickshell's own source) — ever
+    // gets it to actually repaint at a new size. Quickshell's own
+    // contentHeight/width/height properties settle on the right value and
+    // hold it, but the composited surface stays frozen at whatever it
+    // first mapped at regardless. Sizing at a constant cap sidesteps the
+    // problem entirely by never needing a resize after the first (only)
+    // map: short content just leaves blank space below it in the
+    // Flickable, which is the accepted tradeoff for not fighting this.
+    contentHeight: sidebarPanel.fittedContentHeight(Style.space(480))
 
       // ---- Hover sidebar content: the Gemini "Summary" for whichever row
       //      is currently hovered (root.hoveredEvent), independently
@@ -795,15 +834,21 @@ Panel {
         id: summaryScroll
         anchors.fill: parent
         contentWidth: width
-        // summaryColumn is offset by its own `y: Style.space(10)` top
-        // inset, which this has to account for or the Flickable's max
-        // scroll position falls short of the content's actual bottom edge
-        // by exactly that much (confirmed: content was getting cut off
-        // near the end, consistently missing about one inset's worth).
-        // The trailing Style.space(10) is a matching bottom margin. Uses
-        // sidebarPanel.summaryContentHeight, not summaryColumn.implicitHeight
-        // — see the comment on sidebarPanel.contentHeight above.
-        contentHeight: summaryColumn.y + sidebarPanel.summaryContentHeight + Style.space(10)
+        // Not summaryColumn.implicitHeight — confirmed via a standalone
+        // QML repro (Column + a Text child whose textFormat is RichText or
+        // MarkdownText) that Column's own implicitHeight, and its
+        // positioning of later siblings, simply does not update when such
+        // a Text's content changes after creation (only the Text's own
+        // implicitHeight updates correctly — real Qt/Quick Positioner bug,
+        // reproduced identically with Markdown, not specific to this HTML
+        // switch). Summing the two children's own implicitHeight directly
+        // bypasses Column's for this. summaryColumn.y is included defensively
+        // (it's 0 today, no Column-level offset — see summaryColumn) in case
+        // that ever changes again; the trailing Style.space(10) is a bottom
+        // margin so content doesn't butt flush against the scroll end.
+        contentHeight: summaryColumn.y
+          + sectionHeader.implicitHeight + summaryColumn.spacing + summaryText.implicitHeight
+          + Style.space(10)
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         interactive: contentHeight > height
@@ -817,16 +862,46 @@ Panel {
 
         Column {
           id: summaryColumn
-          width: summaryScroll.width - Style.space(20)
-          x: Style.space(10)
-          y: Style.space(10)
+          // No extra x/y/width inset beyond the popup's own card padding —
+          // matching mainColumn (the main "TODAY'S AGENDA" popup) below,
+          // which relies solely on that same built-in padding rather than
+          // adding a Column-level offset on top of it.
+          width: summaryScroll.width
           spacing: Style.space(8)
 
-          PanelSectionHeader {
-            id: sectionHeader
-            text: "SUMMARY"
-            foreground: root.barForeground
-            fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
+          Item {
+            id: sectionHeaderRow
+            width: parent.width
+            implicitHeight: sectionHeader.implicitHeight
+
+            PanelSectionHeader {
+              id: sectionHeader
+              text: "MEETING NOTES"
+              foreground: root.barForeground
+              fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
+            }
+
+            Text {
+              id: fullNotesLink
+              anchors.right: parent.right
+              anchors.verticalCenter: sectionHeader.verticalCenter
+              visible: !!(root.hoveredEvent && root.hoveredEvent.notes_summary_link)
+              text: "Full notes ↗"
+              textFormat: Text.PlainText
+              color: root.barForeground
+              font.family: root.bar ? root.bar.fontFamily : Style.font.family
+              font.pixelSize: Style.font.caption
+              font.underline: fullNotesLinkMouse.containsMouse
+
+              MouseArea {
+                id: fullNotesLinkMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: if (root.hoveredEvent && root.hoveredEvent.notes_summary_link)
+                  Qt.openUrlExternally(root.hoveredEvent.notes_summary_link)
+              }
+            }
           }
 
           // Text.MarkdownText rendered headings/paragraphs with zero block
@@ -842,7 +917,11 @@ Panel {
           // and this renders that instead, via Text.RichText.
           Text {
             id: summaryText
-            width: parent.width
+            // Same root.contentInset the agenda popup's own row content
+            // uses (rowContent, above) — Column only manages children's y,
+            // leaving x free, so this positions independently of it.
+            x: root.contentInset
+            width: parent.width - root.contentInset * 2
             textFormat: Text.RichText
             wrapMode: Text.WordWrap
             text: root.hoveredSummaryHtml.length > 0 ? root.hoveredSummaryHtml : "Loading…"

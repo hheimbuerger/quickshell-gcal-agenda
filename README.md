@@ -18,6 +18,8 @@ APIs directly.
   `~/Documents/meetings/`, and prints either a plain-text summary or the
   JSON contract the plugin polls. The plugin shells out to this for every
   data fetch — no `gcalcli` dependency anymore.
+- **[`dev-tools/`](dev-tools/)** — standalone scripts for developing this
+  project, not shipped as part of either the plugin or the CLI.
 
 ## Google API tooling (`gcal-agenda-cli/`)
 
@@ -56,8 +58,15 @@ What's there:
 | `backend/auth.py` | OAuth credential loading/refresh/consent |
 | `backend/docs.py` | Tab-aware Google Docs helpers (Docs API `includeTabsContent`) |
 | `backend/calendar.py` | All the real logic: finding events, current/next selection, writing meeting notes, building the JSON contract |
-| `explore_meet.py` | Looks up the Meet API conference record for a given meeting and lists its transcripts/recordings |
-| `explore_docs.py` | Lists or extracts a specific tab from any Google Doc by title |
+
+## Dev tools
+
+- `dev-tools/preview_html.py <html_file> <out_png>` — renders an HTML
+  fragment through the exact same `Text {textFormat: Text.RichText}` setup
+  the hover sidebar uses (same font/size/width), headlessly, and saves a
+  PNG. For checking sidebar rendering changes (spacing, bullet/checkbox
+  glyphs, etc.) without a running Quickshell session or a real hover.
+  Requires `qml6` (part of `qt6-declarative`) on PATH.
 
 ## License
 
