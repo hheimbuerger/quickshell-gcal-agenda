@@ -135,7 +135,7 @@ See `PLUGIN-SPEC.md` for the full design rationale and requirements.
    steps to the next/previous business day rather than the next calendar
    day. To step through weekends too instead:
    ```bash
-   omarchy bar set de.heimbuerger.quickshell-gcal-agenda skipWeekends false
+   omarchy bar set de.heimbuerger.quickshell-gcal-agenda skipWeekends false --json
    ```
 
 ## The data source (`gcal-agenda-cli/`)

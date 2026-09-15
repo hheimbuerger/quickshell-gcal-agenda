@@ -27,6 +27,7 @@ The seam is **data vs. presentation**, at the process boundary: `gcal-agenda-cli
 | `dayStartHour` | integer | `6` | Where a "day" starts (see `CLI-SPEC.md` § Day window) — configurable because "day" boundary preference genuinely varies by person. |
 | `meetingLaunchScript` | string | `""` (bundled default) | Path to a custom meeting-launch script (see Chromium meeting window). |
 | `skipWeekends` | boolean | `true` | Arrow-stepping in the day-nav popup skips weekend destinations (see Day navigation, `AG-29`). |
+| `devFakeNoteEvents` | boolean | `false` | Appends three synthetic notes-bearing events (fixtures in `dev-fixtures/`) so the hover sidebar can be worked on without a real notes-bearing appointment. A development switch, off for normal use — see the repo root's `CLAUDE.md` for how to drive it. |
 
 Settings are read via the base `Panel.setting(name, fallback)` helper and live inline on the widget's `shell.json` layout entry — see `README.md` § Installation for the `omarchy bar set` commands.
 
@@ -71,6 +72,7 @@ The popup's header is a day-nav control — triangle arrows either side of a cen
 - **`AG-17` (MUST)** Never let a failed or slow poll blank the widget: only a payload with `error: null` replaces `eventsData`; a script-reported error sets `fetchError` and leaves the last good payload in place. Don't simplify this to "always assign the parsed payload."
 - **`AG-18` (SHOULD)** Refresh on demand, not only on the timer: on popup open, and on IPC `refresh`.
 - **`AG-19`** Retry with backoff after a failure (3× at 5s), independently for the today-poll and for a browsed-day fetch — see Day navigation.
+- **`AG-30` (MUST)** Every fetch failure reaches the journal, via `logFailure()`: a script-reported error, empty or unparseable output, a non-zero process exit, anything on stderr, a poll skipped because the previous fetch is still in flight, and the recovery that finally clears `fetchError`. Successful polls log nothing. Each line carries the `gcal-agenda:` prefix and the screen name (`journalctl --user -b | grep gcal-agenda`), because the bar renders every one of these failures as the same `⚠` and each monitor polls independently — without the screen name a past "⚠ on one screen only" can't be reconstructed. `gcal-agenda-cli` itself deliberately reports its failures as JSON on stdout and exits 0 (`CLI-SPEC.md` AG-D5), so the widget is the only place that can log them.
 
 ## Title normalization
 

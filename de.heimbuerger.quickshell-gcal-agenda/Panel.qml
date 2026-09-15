@@ -106,19 +106,20 @@ Panel {
   readonly property bool loaded: root.eventsData !== null
   readonly property bool hasError: root.fetchError !== ""
 
-  // ---- TEMPORARY prototype aid — remove debugInjectFakeEvent, debugFakeEvents,
-  //      and this override once the hover-sidebar layout is settled. Lets the
-  //      sidebar be tested without real notes-bearing appointments on the
-  //      calendar: synthetic rows spanning "now" (offset a few minutes apart
-  //      so they don't overlap), each pointing at placeholder HTML on disk,
+  // ---- Development aid, off unless explicitly switched on with
+  //      `omarchy bar set de.heimbuerger.quickshell-gcal-agenda devFakeNoteEvents true --json`
+  //      (see the repo root's CLAUDE.md). Lets the hover sidebar be
+  //      worked on without real notes-bearing appointments on the calendar:
+  //      synthetic rows spanning "now" (offset a few minutes apart so they
+  //      don't overlap), each pointing at a fixture in dev-fixtures/,
   //      exercising the exact same hover -> notes_html_path -> cat -> render
-  //      pipeline a real event would. Three variants specifically to check
-  //      the short/no-summary case reported as cut off: long content, a
+  //      pipeline a real event would. Three variants, to cover the cases the
+  //      sidebar renders differently: long content that has to scroll, a
   //      genuinely short one-liner, and notes_html_path pointing at a file
-  //      that doesn't exist (forcing extractSummarySection's "(no summary
-  //      found)" fallback) — same case a real event would hit if Gemini
-  //      notes hadn't finished generating yet when polled.
-  readonly property bool debugInjectFakeEvent: true
+  //      that deliberately doesn't exist (forcing extractSummarySection's
+  //      "(no summary found)" fallback) — the same case a real event hits if
+  //      Gemini notes hadn't finished generating yet when polled.
+  readonly property bool debugInjectFakeEvent: root.setting("devFakeNoteEvents", false) === true
   readonly property var debugFakeEvents: {
     var now = new Date()
     function fake(id, title, offsetMin, notesHtmlPath) {
@@ -134,11 +135,15 @@ Panel {
         notes_summary_link: "https://docs.google.com/document/d/fake-doc-id/edit",
       }
     }
-    var base = "/tmp/gcal-agenda-debug/"
+    // Checked in next to this file rather than written to a temp directory,
+    // so the fixtures survive reboots and tmp cleanups and this switch works
+    // the moment it's turned on. notes-missing.html is deliberately absent —
+    // that's the case it tests.
+    var base = root.urlToPath(Qt.resolvedUrl("dev-fixtures/"))
     return [
-      fake("debug-fake-event-long", "Prototype Sidebar Demo (Long)", -15, base + "debug-fake-notes.html"),
-      fake("debug-fake-event-short", "Prototype Sidebar Demo (Short)", 30, base + "debug-fake-notes-short.html"),
-      fake("debug-fake-event-missing", "Prototype Sidebar Demo (No Summary)", 75, base + "debug-fake-notes-missing.html"),
+      fake("debug-fake-event-long", "Prototype Sidebar Demo (Long)", -15, base + "notes-long.html"),
+      fake("debug-fake-event-short", "Prototype Sidebar Demo (Short)", 30, base + "notes-short.html"),
+      fake("debug-fake-event-missing", "Prototype Sidebar Demo (No Summary)", 75, base + "notes-missing.html"),
     ]
   }
 
@@ -172,8 +177,10 @@ Panel {
   property string browsedFetchError: ""
   property int browsedRetries: 0
 
-  // Set via `omarchy bar set de.heimbuerger.quickshell-gcal-agenda skipWeekends false`
-  // to turn this off. Defaults on: arrow navigation stepping straight into a
+  // Set via `omarchy bar set de.heimbuerger.quickshell-gcal-agenda skipWeekends false --json`
+  // to turn this off — `--json` matters, since without it the value is stored
+  // as the string "false" and this `=== true` check reads it wrong.
+  // Defaults on: arrow navigation stepping straight into a
   // weekend is the less useful default for a work calendar.
   readonly property bool skipWeekends: root.setting("skipWeekends", true) === true
 
@@ -495,9 +502,39 @@ Panel {
     retryTimer.restart()
   }
 
+  // ---- Diagnostics. The bar draws the same ⚠ for every failure below, and
+  //      each monitor runs its own instance of this panel, so a past "⚠ on
+  //      one screen only" is unexplainable after the fact unless the failure
+  //      reaches the journal along with which screen it was. Every line
+  //      carries the screen name and the `gcal-agenda:` prefix:
+  //
+  //          journalctl --user -b | grep gcal-agenda
+  //
+  //      Successful polls stay silent — three bars polling every 60s would
+  //      otherwise write several thousand lines a day for no benefit.
+  function screenName() {
+    var window = (root.anchorItem && root.anchorItem.QsWindow) ? root.anchorItem.QsWindow.window : null
+    return (window && window.screen && window.screen.name) ? window.screen.name : "?"
+  }
+
+  function logFailure(message) {
+    console.warn("gcal-agenda: [" + root.screenName() + "] " + message)
+  }
+
   function refresh() {
     root.retries = 0
-    if (!agendaProc.running) agendaProc.running = true
+    // A poll landing while the previous one is still in flight is normal for
+    // a slow API call, but a fetch that never finishes would wedge this
+    // instance permanently — refresh() is the only thing that ever restarts
+    // it, and `fetchError` only clears on a successful one. Logging the skip
+    // (with how long it's been stuck) is what separates "one bad poll" from
+    // "this bar stopped polling hours ago" in hindsight.
+    if (agendaProc.running) {
+      root.logFailure("poll skipped, previous fetch still running after "
+        + Math.round((Date.now() - agendaProc.startedAt) / 1000) + "s")
+      return
+    }
+    agendaProc.running = true
   }
 
   Component.onCompleted: refresh()
@@ -510,23 +547,56 @@ Panel {
     // could be.
     command: ["bash", "-lc", "cd \"$(realpath " + Util.shellQuote(root.pluginDir) + ")/../gcal-agenda-cli\""
       + " && uv run cli.py events --json --day-start-hour " + root.dayStartHour]
+
+    // Wall-clock start of the fetch currently in flight, for the "still
+    // running after Ns" line in refresh().
+    property double startedAt: 0
+    onRunningChanged: if (running) agendaProc.startedAt = Date.now()
+
+    // cli.py reports its own failures as JSON on stdout and exits 0 (AG-D5),
+    // so a non-zero exit or anything on stderr means the wrapper itself
+    // broke — uv, the venv, the login shell — before cli.py could report.
+    // Neither surfaces in the widget at all, which is exactly why they need
+    // to be in the journal.
+    onExited: function(exitCode, exitStatus) {
+      if (exitCode !== 0) root.logFailure("fetch exited with code " + exitCode + " (status " + exitStatus + ")")
+    }
+
+    stderr: StdioCollector {
+      onStreamFinished: {
+        var err = String(text || "").trim()
+        if (err !== "") root.logFailure("fetch stderr: " + err)
+      }
+    }
+
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
         var raw = String(text || "").trim()
-        if (!raw) { root.scheduleRetry(); return }
+        if (!raw) {
+          root.logFailure("fetch returned no output (retry " + (root.retries + 1) + " of 3)")
+          root.scheduleRetry()
+          return
+        }
         try {
           var parsed = JSON.parse(raw)
           root.retries = 0
           if (parsed.error) {
             // Script-reported failure (e.g. Calendar API unreachable):
             // record the error but keep whatever eventsData we already had.
+            root.logFailure("fetch failed: " + parsed.error)
             root.fetchError = String(parsed.error)
           } else {
+            // Logged so an incident has an end as well as a start — without
+            // it the journal shows when the ⚠ appeared but never when it
+            // cleared.
+            if (root.fetchError !== "") root.logFailure("fetch recovered, clearing error")
             root.eventsData = parsed
             root.fetchError = ""
           }
         } catch (e) {
+          root.logFailure("fetch returned unparseable output (" + raw.length + " bytes), first 200: "
+            + raw.substring(0, 200))
           root.scheduleRetry()
         }
       }
@@ -567,19 +637,24 @@ Panel {
         // overwrite what's now on screen.
         if (browseProc.requestedIso !== root.browsedDateIso) return
         var raw = String(text || "").trim()
-        if (!raw) { root.scheduleBrowsedRetry(); return }
+        if (!raw) {
+          root.logFailure("browsed-day fetch for " + browseProc.requestedIso + " returned no output")
+          root.scheduleBrowsedRetry()
+          return
+        }
         try {
           var parsed = JSON.parse(raw)
           root.browsedRetries = 0
           if (parsed.error) {
-            console.warn("gcal-agenda-cli: browsed-day fetch failed for " + browseProc.requestedIso + ": " + parsed.error)
+            root.logFailure("browsed-day fetch for " + browseProc.requestedIso + " failed: " + parsed.error)
             root.browsedFetchError = String(parsed.error)
           } else {
             root.browsedEventsData = parsed
             root.browsedFetchError = ""
           }
         } catch (e) {
-          console.warn("gcal-agenda-cli: browsed-day fetch returned invalid JSON for " + browseProc.requestedIso)
+          root.logFailure("browsed-day fetch for " + browseProc.requestedIso + " returned unparseable output ("
+            + raw.length + " bytes), first 200: " + raw.substring(0, 200))
           root.scheduleBrowsedRetry()
         }
       }

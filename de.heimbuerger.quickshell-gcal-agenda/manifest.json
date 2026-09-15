@@ -13,12 +13,13 @@
     "category": "Time",
     "allowMultiple": false,
     "defaultSection": "center",
-    "defaults": { "name": "John Doe", "dayStartHour": 6, "meetingLaunchScript": "", "skipWeekends": true },
+    "defaults": { "name": "John Doe", "dayStartHour": 6, "meetingLaunchScript": "", "skipWeekends": true, "devFakeNoteEvents": false },
     "schema": [
       { "key": "name", "type": "string", "label": "Your name (for 1-on-1 title matching, e.g. \"Alice / <name>\")" },
       { "key": "dayStartHour", "type": "integer", "label": "Day start hour", "min": 0, "max": 23 },
       { "key": "meetingLaunchScript", "type": "string", "label": "Custom meeting-launch script path (blank = use the bundled default)" },
-      { "key": "skipWeekends", "type": "boolean", "label": "Skip weekends when navigating days in the agenda popup" }
+      { "key": "skipWeekends", "type": "boolean", "label": "Skip weekends when navigating days in the agenda popup" },
+      { "key": "devFakeNoteEvents", "type": "boolean", "label": "Development: inject three fake notes-bearing events for working on the hover sidebar" }
     ]
   }
 }
