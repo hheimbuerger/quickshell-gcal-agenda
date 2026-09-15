@@ -101,6 +101,19 @@ def gemini_notes_document_id(event: dict) -> str | None:
     return None
 
 
+def is_declined(event: dict) -> bool:
+    """True if you RSVP'd "no". The Calendar API has no server-side filter for
+    this (`events.list` has no showDeclined parameter, and the web UI's "show
+    declined events" setting doesn't reach the API), so it's decided here off
+    the attendee entry the API marks with `self: true`.
+    """
+    return any(
+        attendee.get("responseStatus") == "declined"
+        for attendee in event.get("attendees", [])
+        if attendee.get("self")
+    )
+
+
 def _covers_date(event: dict, date_str: str) -> bool:
     """True if an all-day event's [start, end) date range covers date_str."""
     start = event["start"].get("date")
@@ -111,11 +124,12 @@ def _covers_date(event: dict, date_str: str) -> bool:
 # --- Fetching ------------------------------------------------------------
 
 def fetch_calendar_events(calendar_service, day_start: datetime, day_end: datetime) -> list[dict]:
-    """Events in [day_start, day_end), with the day_start_hour-shifted-window
-    leakage fixed: Calendar API's timeMin/timeMax still includes an all-day
-    event whose local midnight falls before day_end even when day_end isn't
-    itself midnight (e.g. a next-day marker leaking into today's 6am-6am
-    window), so all-day events are re-checked against day_start's own date.
+    """Events in [day_start, day_end) you haven't declined, with the
+    day_start_hour-shifted-window leakage fixed: Calendar API's
+    timeMin/timeMax still includes an all-day event whose local midnight falls
+    before day_end even when day_end isn't itself midnight (e.g. a next-day
+    marker leaking into today's 6am-6am window), so all-day events are
+    re-checked against day_start's own date.
     """
     events_result = (
         calendar_service.events()
@@ -130,7 +144,10 @@ def fetch_calendar_events(calendar_service, day_start: datetime, day_end: dateti
     )
     events = events_result.get("items", [])
     window_date = day_start.date().isoformat()
-    return [e for e in events if not is_all_day(e) or _covers_date(e, window_date)]
+    return [
+        e for e in events
+        if not is_declined(e) and (not is_all_day(e) or _covers_date(e, window_date))
+    ]
 
 
 def select_current_and_next(events: list[dict], now: datetime) -> tuple[dict | None, dict | None]:

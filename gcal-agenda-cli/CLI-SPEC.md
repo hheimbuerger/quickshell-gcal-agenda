@@ -39,6 +39,12 @@ A "day" is `[day_start_hour:00, day_start_hour:00 next calendar day)`, not midni
 
 `fetch_calendar_events()` re-checks every all-day event's own `[start, end)` date range against the window's start date after the Calendar API call, since `timeMin`/`timeMax` alone can leak an all-day event whose local midnight falls just before `day_end` into a shifted (non-midnight) window — e.g. a next-day marker leaking into today's 6am–6am fetch.
 
+## Declined events
+
+An event you RSVP'd "no" to is dropped in `fetch_calendar_events()` and never reaches any consumer — not the agenda, not `current`/`next`, and no Gemini note is written for it. This has to happen client-side: `events.list` has no `showDeclined`-style parameter, and the Calendar web UI's "Show declined events" setting is UI-only, so declined events come back from the API like any other.
+
+`is_declined()` decides it off the attendee entry the API marks `self: true` — the one representing the `primary` calendar's own owner — having `responseStatus: "declined"`. Events with no attendees at all (an appointment you created for yourself, a working-location marker) have no self entry and so are never declined. `needsAction` and `tentative` are both kept: only an explicit "no" removes an event.
+
 ## The `events --json` contract
 
 ```jsonc
@@ -52,7 +58,7 @@ A "day" is `[day_start_hour:00, day_start_hour:00 next calendar day)`, not midni
 }
 ```
 
-- **`AG-D1` (MUST)** `events[]` contains every event from start-of-day to end-of-day (per Day window above), ordered by start time, including all-day events (`all_day: true`) and events that have already ended. This CLI does not pre-filter for presentation — a consumer that only wants remaining events filters client-side.
+- **`AG-D1` (MUST)** `events[]` contains every event from start-of-day to end-of-day (per Day window above) other than the ones you declined (see Declined events above), ordered by start time, including all-day events (`all_day: true`) and events that have already ended. Beyond declines, this CLI does not pre-filter for presentation — a consumer that only wants remaining events filters client-side.
 - **`AG-D2` (MUST)** `start`/`end` are ISO 8601 local datetimes (`datetime.isoformat()`), one string each — not a split date/time pair.
 - **`AG-D3` (MUST)** `conference_uri` (`resolved_conference_uri()`) is pre-resolved: the Meet entry point from `conferenceData` if present, else the `hangoutLink` fallback. A consumer should not re-apply that fallback itself.
 - **`AG-D4` (MUST)** No markup, no HTML escaping, no formatting of any kind in `title`/`location` — raw Calendar data only. Presentation (colors, countdowns, title rewriting) is entirely a consumer's job.
