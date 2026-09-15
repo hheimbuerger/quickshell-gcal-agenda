@@ -90,8 +90,7 @@ def main() -> int:
 
     if args.json:
         # The widget polls this on a timer and can't tolerate a crash taking
-        # it down — always emit valid JSON and exit 0, mirroring the old
-        # calendar_agenda.py's events contract (AG-D5).
+        # it down — always emit valid JSON and exit 0 (CLI-SPEC.md AG-D5).
         try:
             return cmd_events(args)
         except Exception as e:

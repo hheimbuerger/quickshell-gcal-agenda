@@ -53,8 +53,9 @@ Panel {
   readonly property string myName: root.setting("name", "John Doe")
 
   // ---- Title normalization (moved here from the Python side, which no
-  //      longer knows or cares about display formatting — see CLAUDE.md).
-  //      Rewrites "<other> / Alice" or "Alice / <other>" to "1-on-1 w/
+  //      longer knows or cares about display formatting — see
+  //      PLUGIN-SPEC.md § Title normalization). Rewrites "<other> / Alice"
+  //      or "Alice / <other>" to "1-on-1 w/
   //      <other>", where "Alice" is myName. Mirrors the previous Python
   //      regex exactly (non-greedy .+? on both branches).
   function escapeRegExp(s) {
@@ -359,9 +360,8 @@ Panel {
     : root.barForeground
 
   function formatUntil(mins) {
-    // Always HH:MMh, never just "37h" — the whole point of this format
-    // (per CLAUDE.md) is that it's unambiguous, which a bare minute count
-    // isn't.
+    // Always HH:MMh, never just "37h" — the whole point of this format is
+    // that it's unambiguous, which a bare minute count isn't.
     var h = Math.floor(mins / 60), m = mins % 60
     return String(h).padStart(2, "0") + ":" + String(m).padStart(2, "0") + "h"
   }

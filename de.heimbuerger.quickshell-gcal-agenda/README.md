@@ -159,9 +159,10 @@ which is for manual/terminal use, not something this plugin needs.
   `1-on-1 w/ Bob`) — the CLI only ever returns raw Calendar titles.
 - `BarWidget.qml` is a thin shell: it reads display state off the loaded
   `Panel.qml` and renders the bar label plus click routing.
-- Bar states (`loading`, `error`, `in-meeting`, `starting-soon`, `has-next`,
-  `free`) map to theme tokens (`bar.urgent`, `Color.accent`,
-  `bar.foreground`/`barForeground`, `Color.muted`) — see `PLUGIN-SPEC.md` §6.
+- Bar states (`loading`, `error`, `in-meeting`, `has-next`, `free`) map to
+  theme tokens (`bar.urgent`, `Color.accent`, `bar.foreground`/
+  `barForeground`, `Color.muted`) — see `PLUGIN-SPEC.md` § Bar/popup color
+  model.
 - Vertical bars (left/right, 28px) show a single state-colored calendar
   glyph instead of the text label; the popup works identically in either
   orientation.
@@ -186,7 +187,7 @@ select a monitor or position the window itself — that's entirely owned by
 the Hyprland window rule in `~/.config/hypr/windows.lua` (`float = true`,
 `pin = true`, `monitor = screens.external`, fixed size, top-right offset).
 A script-side dispatch would race that rule and sometimes lose, which is
-why it was removed (`PLUGIN-SPEC.md` `AG-20`/`AG-21`). Write your own
+why it isn't one (`PLUGIN-SPEC.md` § Chromium meeting window). Write your own
 script (any executable taking a URL as `$1`) and point
 `meetingLaunchScript` at it to use a different browser, profile, or
 placement entirely.
@@ -219,7 +220,7 @@ need `uv` at all, but is invoked the same way for consistency.
   were ever in the meeting. Close that window (or the meeting just ends)
   before the calendar's scheduled end time, and the widget reads that as
   "not joined" for the remaining minutes, i.e. `in-progress-unjoined` red
-  (see Bar/popup color model in `CLAUDE.md`). Not currently distinguished
+  (see `PLUGIN-SPEC.md` § Bar/popup color model). Not currently distinguished
   from "never joined at all" — a possible future improvement, not a bug.
 
 ## License
