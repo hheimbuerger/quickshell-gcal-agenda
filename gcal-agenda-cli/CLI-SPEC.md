@@ -28,16 +28,16 @@ uv run cli.py events --meeting-code abc-defg-hij --date 2026-09-01
 
 - `--date YYYY-MM-DD` — a specific day; omit for "whichever day `now` currently falls in" (see Day window below). The Quickshell plugin uses this for its day-navigation popup — every day other than today gets its own `--date` call, never cached (see the plugin's `PLUGIN-SPEC.md` § Day navigation).
 - `--meeting-code CODE` — narrows to events whose resolved Meet code matches (`event_meeting_code()`), e.g. for scripting against one specific meeting.
-- `--day-start-hour H` (0-23, default 6) — only affects the window when `--date` is omitted; an explicit `--date` is always anchored to that date's own `day_start_hour:00`, regardless of what hour `now` currently is.
+- `--day-start-hour H` (0-23, default 0) — only affects the window when `--date` is omitted; an explicit `--date` is always anchored to that date's own `day_start_hour:00`, regardless of what hour `now` currently is.
 - `--json` — print the full bar-widget JSON contract (below) instead of a plain-text one-line-per-event summary.
 
 `events` always writes Gemini meeting notes to disk for every matching event that has one (see Meeting notes below), regardless of `--json` — the flag only changes what's printed to stdout, never what's fetched or written.
 
 ## Day window
 
-A "day" is `[day_start_hour:00, day_start_hour:00 next calendar day)`, not midnight to midnight (`day_bounds()`, `backend/calendar.py`) — so at 1am with the default `day_start_hour=6` you're still in yesterday's window, and an 8am event doesn't appear until 6am actually arrives. Without `--date`, `day_bounds()` picks whichever such window `now` currently falls in; with `--date`, the window is anchored to that date's own `day_start_hour:00` regardless of what "now" is — both a manual `--date` call and the plugin's day-navigation popup rely on this so day-start-hour semantics stay correct no matter which day is requested.
+A "day" is `[day_start_hour:00, day_start_hour:00 next calendar day)`, not midnight to midnight (`day_bounds()`, `backend/calendar.py`) — so with e.g. `day_start_hour=6`, at 1am you're still in yesterday's window, and an 8am event doesn't appear until 6am actually arrives. Without `--date`, `day_bounds()` picks whichever such window `now` currently falls in; with `--date`, the window is anchored to that date's own `day_start_hour:00` regardless of what "now" is — both a manual `--date` call and the plugin's day-navigation popup rely on this so day-start-hour semantics stay correct no matter which day is requested. `day_start_hour` defaults to `0`, i.e. plain midnight-to-midnight — a non-zero value is an opt-in for someone who thinks of the early-morning hours as still "yesterday" (see the plugin's `PLUGIN-SPEC.md` `AG-31`, which shifts the plugin's own notion of "today" — the day-nav label and arrow-stepping — by this exact same value, so the UI and the fetched window never disagree on which day is "today").
 
-`fetch_calendar_events()` re-checks every all-day event's own `[start, end)` date range against the window's start date after the Calendar API call, since `timeMin`/`timeMax` alone can leak an all-day event whose local midnight falls just before `day_end` into a shifted (non-midnight) window — e.g. a next-day marker leaking into today's 6am–6am fetch.
+`fetch_calendar_events()` re-checks every all-day event's own `[start, end)` date range against the window's start date after the Calendar API call, since `timeMin`/`timeMax` alone can leak an all-day event whose local midnight falls just before `day_end` into a shifted (non-midnight) window — e.g. a next-day marker leaking into today's fetch window.
 
 ## Declined events
 

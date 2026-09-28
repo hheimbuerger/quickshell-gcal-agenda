@@ -21,7 +21,7 @@ DOC_URL_RE = re.compile(r"/d/([a-zA-Z0-9_-]+)")
 GEMINI_NOTES_TITLE = "Notes by Gemini"
 MEETING_NEW_URL = "https://meet.google.com/new"
 MEETING_OVERVIEW_URL = "https://meet.google.com"
-DEFAULT_DAY_START_HOUR = 6
+DEFAULT_DAY_START_HOUR = 0
 
 
 # --- Day window -------------------------------------------------------

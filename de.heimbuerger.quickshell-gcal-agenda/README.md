@@ -118,11 +118,19 @@ See `PLUGIN-SPEC.md` for the full design rationale and requirements.
    stored inline on the widget's entry in `~/.config/omarchy/shell.json` —
    not a value to hand-edit in QML.
 
-6. (Optional) Change what hour your "day" starts at — default is 6am, so
-   e.g. at 1am you're still considered in the previous day's window (an
-   8am event doesn't show until 6am actually arrives, not at midnight):
+6. (Optional) Change what hour your "day" starts at — default is `0`
+   (plain midnight, ordinary local-time behavior). Set it higher if you
+   mentally treat the hours right after midnight as still "yesterday" (as
+   in "let's sleep in tomorrow" said at 2am, meaning a few hours from now,
+   not the next calendar date). This isn't just a fetch-window tweak — it
+   shifts what the popup itself calls "today": with `dayStartHour 6`, at
+   2am the popup still shows yesterday's date as "Today" and an 8am event
+   later that morning doesn't show up until 6am actually arrives; the
+   arrow-nav and "Today"/"Yesterday"/"Tomorrow" labels shift the same way,
+   so everything stays consistent. Leave it at `0` for plain calendar-day
+   behavior:
    ```bash
-   omarchy bar set de.heimbuerger.quickshell-gcal-agenda dayStartHour 4
+   omarchy bar set de.heimbuerger.quickshell-gcal-agenda dayStartHour 6
    ```
 
 7. (Optional) Point at your own meeting-launch script instead of the

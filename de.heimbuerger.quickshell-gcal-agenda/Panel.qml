@@ -76,9 +76,15 @@ Panel {
   }
   // Set via `omarchy bar set de.heimbuerger.quickshell-gcal-agenda dayStartHour <0-23>`.
   // Your "day" runs from this hour to this hour the next calendar day —
-  // e.g. at 1am with the default of 6, an 8am event today isn't shown yet
-  // (it belongs to the day starting at 6am, which hasn't arrived).
-  readonly property int dayStartHour: root.setting("dayStartHour", 6)
+  // e.g. at 1am with dayStartHour=6, an 8am event today isn't shown yet
+  // (it belongs to the day starting at 6am, which hasn't arrived), "today"
+  // in the day-nav header is still yesterday's date, and stepping the
+  // arrows steps whole dayStartHour-to-dayStartHour windows, not midnights
+  // (see todayIso below and CLI-SPEC.md § Day window). Defaults to 0
+  // (plain midnight-to-midnight, i.e. no effect) since that shift is
+  // unintuitive — it exists for people who mentally treat the hours right
+  // after midnight as still "yesterday" (AG-31).
+  readonly property int dayStartHour: root.setting("dayStartHour", 0)
   // Window (in minutes before start) over which an upcoming event's color
   // ramps from plain foreground to urgent red — see upcomingColor().
   readonly property int gradientWindowMinutes: 30
@@ -191,8 +197,17 @@ Panel {
   // Derived from lastTick (already ticking every 15s for the countdown
   // display) rather than a fresh `new Date()`, so "today" rolling over
   // while the popup happens to be open is picked up the same way anything
-  // else driven by lastTick is.
-  readonly property string todayIso: root.isoDate(root.lastTick)
+  // else driven by lastTick is. Shifted by dayStartHour (AG-31), mirroring
+  // gcal-agenda-cli's own day_bounds(): before dayStartHour, "today" is
+  // still yesterday's date. This keeps the day-nav label, arrow-stepping,
+  // and the actual fetch window (both driven off this same value, directly
+  // or via effectiveDateIso) all agreeing on which day is "today" — with
+  // the default dayStartHour of 0 this is just plain midnight-to-midnight.
+  readonly property string todayIso: {
+    var d = new Date(root.lastTick)
+    if (d.getHours() < root.dayStartHour) d.setDate(d.getDate() - 1)
+    return root.isoDate(d)
+  }
   // Whenever this equals todayIso — whether because browsedDateIso is the
   // sentinel, or because stepping happened to land back on a concrete date
   // that's today — the agenda list reuses eventsData (the same
@@ -221,20 +236,25 @@ Panel {
     return next
   }
 
-  // "Today" / "Yesterday" / "Tomorrow" -> a bare weekday name for the rest
-  // of the Monday-Sunday week containing today (either direction) ->
-  // "Last/Next <Weekday>" for the adjacent week -> a plain day-month date
-  // (plus year, only when it differs from today's) beyond that.
+  // "Today" / "Yesterday (<Weekday>)" / "Tomorrow (<Weekday>)" — the
+  // weekday suffix on Yesterday/Tomorrow exists because, with a non-zero
+  // dayStartHour, the browsed date can silently differ from the real
+  // calendar weekday (AG-31), so those two labels tie the relative name
+  // back to an unambiguous day; Today never needs it since it always names
+  // the day you're actually in. -> a bare weekday name for the rest of the
+  // Monday-Sunday week containing today (either direction) -> "Last/Next
+  // <Weekday>" for the adjacent week -> a plain day-month date (plus year,
+  // only when it differs from today's) beyond that.
   function formatDayLabel(iso) {
     if (iso === root.todayIso) return "Today"
 
     var d = new Date(iso + "T00:00:00")
+    var weekdayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
     var today = new Date(root.todayIso + "T00:00:00")
     var diffDays = Math.round((d - today) / 86400000)
-    if (diffDays === -1) return "Yesterday"
-    if (diffDays === 1) return "Tomorrow"
+    if (diffDays === -1) return "Yesterday (" + weekdayNames[d.getDay()] + ")"
+    if (diffDays === 1) return "Tomorrow (" + weekdayNames[d.getDay()] + ")"
 
-    var weekdayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
     var mondayOffset = (today.getDay() + 6) % 7
     var weekStart = new Date(today)
     weekStart.setDate(weekStart.getDate() - mondayOffset)
