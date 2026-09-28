@@ -9,7 +9,7 @@ This repo holds two independent projects. Design/architecture/requirements live 
 
 ## Verifying a plugin QML change
 
-Always do a full `omarchy restart shell` after editing anything under `de.heimbuerger.quickshell-gcal-agenda/`, then verify behaviorally. `omarchy-shell shell rescanPlugins` is a confirmed upstream stale-component-cache bug, not a faster alternative — see that project's `README.md` § Troubleshooting for the root cause and upstream issue links. Don't trust a clean `journalctl` as proof an edit applied; a stale reload logs nothing wrong either.
+After editing anything under `de.heimbuerger.quickshell-gcal-agenda/`, run `omarchy restart shell` yourself as part of finishing the change — don't just tell the user to do it — then verify behaviorally. `omarchy-shell shell rescanPlugins` is a confirmed upstream stale-component-cache bug, not a faster alternative — see that project's `README.md` § Troubleshooting for the root cause and upstream issue links. Don't trust a clean `journalctl` as proof an edit applied; a stale reload logs nothing wrong either.
 
 ## Working on the meeting-notes sidebar
 

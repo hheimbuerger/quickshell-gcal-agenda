@@ -52,7 +52,7 @@ An event you RSVP'd "no" to is dropped in `fetch_calendar_events()` and never re
   "generated_at": "...", "error": null,
   "current": "<event id or null>", "next": "<event id or null>",
   "meeting_new_url": "...", "meeting_overview_url": "...",
-  "events": [ { "id", "title", "start", "end", "all_day",
+  "events": [ { "id", "title", "start", "end", "all_day", "out_of_office",
                 "location", "conference_uri", "html_link",
                 "notes_path", "notes_html_path", "notes_summary_link" } ]
 }
@@ -66,6 +66,7 @@ An event you RSVP'd "no" to is dropped in `fetch_calendar_events()` and never re
 - **`AG-D6`** `title` is the raw Calendar summary; there is no `raw_title` companion field, and no `calendar` field either — this only ever queries `primary`.
 - **`AG-D7` (MUST)** `current` is the **earliest-started** event among any that overlap `now` (`select_current_and_next()`), not whichever comes last in list order — the selection loop assigns `current` only once (first match wins), relying on the Calendar API's `orderBy=startTime`. A confirmed bug in an earlier version's selection loop picked the last overlap instead of the first; this is the fixed behavior.
 - `notes_path`/`notes_html_path` are this call's just-written Gemini-notes files on disk (see Meeting notes below), or `null` if the event has none. `notes_summary_link` is Google's own deep link to the notes doc's Summary tab — Google's URL, not a local file.
+- **`AG-D8`** `out_of_office` (`is_out_of_office()`) is `true` when the Calendar API's own `eventType` is `"outOfOffice"` — a property of the event's type, not a title/summary heuristic. It's a consumer coloring/iconography signal only; out-of-office events are not filtered out of `events[]`.
 
 ## Meeting notes
 

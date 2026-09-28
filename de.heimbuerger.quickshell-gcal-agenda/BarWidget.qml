@@ -141,7 +141,7 @@ BarWidget {
     OpticalGlyph {
       visible: root.vertical
       anchors.centerIn: parent
-      text: "󰃭"
+      text: (root.panel && root.panel.stateIsOutOfOffice) ? root.panel.outOfOfficeGlyph : "󰃭"
       fontFamily: button.fontFamily
       fontSize: Style.bar.iconFont
       color: root.stateColor
@@ -158,7 +158,7 @@ BarWidget {
       // to its left (weather's icon, etc.) instead of starting cold with
       // "No more meetings" butted right up against the neighboring widget.
       Text {
-        text: "󰃭"
+        text: (root.panel && root.panel.stateIsOutOfOffice) ? root.panel.outOfOfficeGlyph : "󰃭"
         color: root.stateColor
         font.family: button.fontFamily
         font.pixelSize: button.fontSize

@@ -363,6 +363,19 @@ Panel {
   // urgent this way is the gradient's natural endpoint at minutesUntil=0.
   readonly property color inMeetingColor: root.meetingWindowOpen ? Color.muted : root.urgentColor
 
+  // Out-of-office events (Calendar's own eventType, see gcal-agenda-cli
+  // CLI-SPEC.md AG-D8) need no join-urgency countdown, so they're colored
+  // the same deliberately-unremarkable tone as "joined a meeting" rather
+  // than getting a color of their own — and that color always wins over
+  // the current/upcoming state machine below (AG-32), since an
+  // out-of-office event is never something to act on.
+  readonly property color outOfOfficeColor: Color.muted
+  readonly property string outOfOfficeGlyph: "󰀝" // nf-md-airplane
+
+  function isOutOfOffice(event) {
+    return !!(event && event.out_of_office)
+  }
+
   readonly property string stateName: !root.loaded ? "loading"
     : root.hasError ? "error"
     : root.currentEvent ? "in-meeting"
@@ -382,9 +395,18 @@ Panel {
 
   readonly property color stateColor: !root.loaded ? root.barForeground
     : root.hasError ? root.urgentColor
-    : root.currentEvent ? root.inMeetingColor
-    : root.nextEvent ? root.upcomingColor(Math.max(0, Math.round((new Date(root.nextEvent.start) - root.lastTick) / 60000)))
+    : root.currentEvent ? (root.isOutOfOffice(root.currentEvent) ? root.outOfOfficeColor : root.inMeetingColor)
+    : root.nextEvent ? (root.isOutOfOffice(root.nextEvent) ? root.outOfOfficeColor : root.upcomingColor(Math.max(0, Math.round((new Date(root.nextEvent.start) - root.lastTick) / 60000))))
     : root.barForeground
+
+  // Mirrors stateColor's current-then-next precedence. Drives the single
+  // leading calendar glyph (both the vertical bar's lone glyph, AG-7, and
+  // the horizontal label's fixed leading icon) swapping to outOfOfficeGlyph
+  // — there's one glyph for the whole widget, not one per segment, so it
+  // follows whichever event is actually governing the state color.
+  readonly property bool stateIsOutOfOffice: root.loaded && !root.hasError
+    && (root.currentEvent ? root.isOutOfOffice(root.currentEvent)
+        : root.nextEvent ? root.isOutOfOffice(root.nextEvent) : false)
 
   function formatUntil(mins) {
     // Always HH:MMh, never just "37h" — the whole point of this format is
@@ -401,14 +423,16 @@ Panel {
     var segs = []
     if (root.currentEvent) {
       var remaining = Math.max(0, Math.round((new Date(root.currentEvent.end) - root.lastTick) / 60000))
-      segs.push({ title: root.displayTitle(root.currentEvent.title), bracket: remaining + "m remaining", color: root.inMeetingColor })
+      var currentColor = root.isOutOfOffice(root.currentEvent) ? root.outOfOfficeColor : root.inMeetingColor
+      segs.push({ title: root.displayTitle(root.currentEvent.title), bracket: remaining + "m remaining", color: currentColor })
     }
     if (root.nextEvent) {
       var until = Math.max(0, Math.round((new Date(root.nextEvent.start) - root.lastTick) / 60000))
+      var nextColor = root.isOutOfOffice(root.nextEvent) ? root.outOfOfficeColor : root.upcomingColor(until)
       segs.push({
         title: root.displayTitle(root.nextEvent.title),
         bracket: "in " + formatUntil(until),
-        color: root.upcomingColor(until)
+        color: nextColor
       })
     }
     if (segs.length === 0) segs.push({ title: "No more meetings", bracket: "", color: colorForKind("free") })

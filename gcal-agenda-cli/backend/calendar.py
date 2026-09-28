@@ -55,6 +55,10 @@ def has_meeting(event: dict) -> bool:
     return bool(event.get("hangoutLink") or event.get("conferenceData"))
 
 
+def is_out_of_office(event: dict) -> bool:
+    return event.get("eventType") == "outOfOffice"
+
+
 def format_interval(event: dict) -> str:
     """Local HH:MM-HH:MM, "all day" for an all-day event, or HH:MM-next if
     the event's end falls on a later calendar day than its start.
@@ -188,6 +192,10 @@ def event_to_json(
         "start": start,
         "end": end,
         "all_day": is_all_day(event),
+        # The Calendar API's own `eventType`, not a title/summary heuristic —
+        # a consumer's coloring/iconography signal, not a filter (these stay
+        # in events[] like any other event).
+        "out_of_office": is_out_of_office(event),
         "location": event.get("location") or "",
         "conference_uri": resolved_conference_uri(event),
         "html_link": event.get("htmlLink"),

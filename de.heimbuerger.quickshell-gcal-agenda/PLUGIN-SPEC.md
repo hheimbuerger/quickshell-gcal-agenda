@@ -39,6 +39,7 @@ Settings are read via the base `Panel.setting(name, fallback)` helper and live i
 - **`AG-4`** De-emphasize the bracketed time relative to the title (a second `Text` element).
 - **`AG-5` (MUST)** Tick the countdown from a QML `Timer` independent of the 60s data poll, so "44m remaining" doesn't sit stale between polls.
 - **`AG-7` (MUST)** Work in all four bar positions. Vertical bars (28px) show a single state-colored calendar glyph instead of the text label — there's no vertical multi-line text layout here the way `omarchy.clock` has one.
+- **`AG-32`** An out-of-office event (`gcal-agenda-cli`'s `out_of_office`, `CLI-SPEC.md` `AG-D8`) is colored `Color.muted` on the bar label unconditionally — overriding whatever the current/upcoming state machine would otherwise pick — since it carries no join-urgency countdown to color for. The one leading calendar glyph shared by both bar layouts (the fixed icon ahead of the horizontal label, and the vertical bar's lone glyph, `AG-7`) swaps to a distinct icon (nf-md-airplane) under the same precedence as the color (current event if out-of-office, else next) — there's one glyph for the whole widget, not one per segment, so a segment title is never itself prefixed with an icon.
 
 ## Popup
 
@@ -100,6 +101,7 @@ The launch script is `root.launchScript`: the `meetingLaunchScript` setting if s
 - **In progress, not joined**: solid `urgent` (the gradient's natural endpoint at zero-minutes-until-start) — deliberately alarming, since the event has started with no evidence you're in it.
 - **In progress, joined** (`meetingWindowOpen`, below): `Color.muted` — deliberately the *least* attention-grabbing tone, matching "free": once you're actually in the meeting there's nothing left to act on.
 - **Error**: solid `urgent`, unconditionally, overriding everything else.
+- **Out of office** (`AG-32`, bar label only — not the popup): solid `Color.muted`, overriding the current/upcoming state above (but not error) — an out-of-office event needs no join-urgency countdown, so it's colored the same deliberately-unremarkable tone as "in progress, joined" rather than getting a color of its own.
 
 `urgent` is reused for both "error" and "in-progress-unjoined" on purpose — both mean "look at this now." It must not be reused for plain "you're in a meeting" with no further signal — that reads as an alarm for a normal state.
 
