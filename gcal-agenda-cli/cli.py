@@ -53,11 +53,13 @@ def cmd_events(args) -> int:
     if not results:
         print("No matching events.")
 
+    declined_ids = {e["id"] for e in events if calendar_backend.is_declined(e)}
     for r in results:
-        if r["status"] == "saved":
-            print(f"{r['interval']}: {r['title']}")
-        else:
-            print(f"{r['interval']}: {r['title']} [{r['status']}]")
+        tags = [] if r["status"] == "saved" else [r["status"]]
+        if r["id"] in declined_ids:
+            tags.append("declined")
+        suffix = f" [{', '.join(tags)}]" if tags else ""
+        print(f"{r['interval']}: {r['title']}{suffix}")
     print(f"api: {timings['api_seconds']:.3f}s  disk: {timings['disk_seconds']:.3f}s")
     return 0
 

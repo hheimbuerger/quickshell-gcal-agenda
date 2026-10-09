@@ -46,6 +46,7 @@ Settings are read via the base `Panel.setting(name, fallback)` helper and live i
 - **`AG-8` (MUST)** Opens (right click) a popup listing every event of the browsed day (see Day navigation) as per-event rows, including ones already ended — a meeting running long stays joinable past its scheduled end time.
 - **`AG-9`** Color-codes rows by proximity (past / current / upcoming / all-day) — see Bar/popup color model.
 - **`AG-10`** A join affordance (↗) on any row with a `conference_uri`.
+- **`AG-33` (MUST)** A declined event (`gcal-agenda-cli`'s `declined`, `CLI-SPEC.md` `AG-D9`) is hidden from the popup until it has ended, on any browsed day including today; from then on it's listed like any other past event, with its title struck through, so its meeting notes stay reachable via the hover sidebar. The bar label never shows a declined event — `gcal-agenda-cli` already skips them when selecting `current`/`next` (`CLI-SPEC.md` `AG-D7`), so `BarWidget.qml` needs no filtering of its own.
 - **`AG-10a` (MUST)** Two pinned rows below the agenda, entirely static and event-agnostic — day navigation does not affect them: "Start a new meeting" (opens `meeting_new_url`, an ad-hoc call) and "Open Meet" (opens `meeting_overview_url`, the provider's overview screen — recent meetings, join-by-code).
 - **`AG-12` (MUST)** Uses the base `Panel`/`KeyboardPanel` popout machinery so only one bar popup is open at a time.
 

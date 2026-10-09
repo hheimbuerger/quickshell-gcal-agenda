@@ -279,9 +279,16 @@ Panel {
   // eventsData-only, unaffected by browsing, since currentEvent/nextEvent
   // and the bar label must keep reflecting real-now regardless of what day
   // is browsed).
+  //
+  // Declined events (gcal-agenda-cli's `declined`) only show up here once
+  // they've ended (AG-33): before that there's nothing in them for you, but
+  // afterwards their Gemini notes may well be worth reading. The bar label
+  // never sees them at all — gcal-agenda-cli already excludes them from
+  // current/next.
   readonly property var displayedEvents: {
-    if (root.viewingToday) return root.allEvents
-    return (root.browsedEventsData && root.browsedEventsData.events) ? root.browsedEventsData.events : []
+    var events = root.viewingToday ? root.allEvents
+      : (root.browsedEventsData && root.browsedEventsData.events) ? root.browsedEventsData.events : []
+    return events.filter(function(event) { return !event.declined || root.hasEnded(event) })
   }
   readonly property bool displayedLoaded: root.viewingToday ? root.loaded : root.browsedEventsData !== null
   readonly property string displayedFetchError: root.viewingToday ? root.fetchError : root.browsedFetchError
@@ -443,6 +450,10 @@ Panel {
   // ---- Popup proximity coloring (AG-9). Mirrors the bar label's gradient/
   //      in-meeting logic so a row looks the same whether you're reading it
   //      off the bar or the popup.
+  function hasEnded(event) {
+    return new Date(event.end) <= root.lastTick
+  }
+
   function proximityKind(event) {
     if (event.all_day) return "allday"
     var start = new Date(event.start)
@@ -1072,6 +1083,7 @@ Panel {
                     color: rowRect.kind === "past" ? Qt.darker(root.barForeground, 1.8) : root.barForeground
                     font.family: root.bar ? root.bar.fontFamily : Style.font.family
                     font.pixelSize: Style.font.body
+                    font.strikeout: !!rowRect.modelData.declined
                     elide: Text.ElideRight
                     width: rowContent.width - Style.space(84) - Style.space(10)
                       - (rowRect.joinable ? Style.space(20) : 0)

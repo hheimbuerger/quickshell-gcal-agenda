@@ -106,10 +106,10 @@ def gemini_notes_document_id(event: dict) -> str | None:
 
 
 def is_declined(event: dict) -> bool:
-    """True if you RSVP'd "no". The Calendar API has no server-side filter for
-    this (`events.list` has no showDeclined parameter, and the web UI's "show
-    declined events" setting doesn't reach the API), so it's decided here off
-    the attendee entry the API marks with `self: true`.
+    """True if you RSVP'd "no", decided off the attendee entry the API marks
+    with `self: true`. The Calendar API returns declined events like any
+    other (`events.list` has no showDeclined parameter, and the web UI's
+    "show declined events" setting doesn't reach the API).
     """
     return any(
         attendee.get("responseStatus") == "declined"
@@ -128,7 +128,7 @@ def _covers_date(event: dict, date_str: str) -> bool:
 # --- Fetching ------------------------------------------------------------
 
 def fetch_calendar_events(calendar_service, day_start: datetime, day_end: datetime) -> list[dict]:
-    """Events in [day_start, day_end) you haven't declined, with the
+    """Events in [day_start, day_end), declined ones included, with the
     day_start_hour-shifted-window leakage fixed: Calendar API's
     timeMin/timeMax still includes an all-day event whose local midnight falls
     before day_end even when day_end isn't itself midnight (e.g. a next-day
@@ -148,21 +148,19 @@ def fetch_calendar_events(calendar_service, day_start: datetime, day_end: dateti
     )
     events = events_result.get("items", [])
     window_date = day_start.date().isoformat()
-    return [
-        e for e in events
-        if not is_declined(e) and (not is_all_day(e) or _covers_date(e, window_date))
-    ]
+    return [e for e in events if not is_all_day(e) or _covers_date(e, window_date)]
 
 
 def select_current_and_next(events: list[dict], now: datetime) -> tuple[dict | None, dict | None]:
-    """Pick the in-progress and next timed event. Assumes events is
-    start-time ascending (Calendar API's orderBy=startTime), so the first
-    overlap found is the earliest-started one.
+    """Pick the in-progress and next timed event you haven't declined.
+    Assumes events is start-time ascending (Calendar API's
+    orderBy=startTime), so the first overlap found is the earliest-started
+    one.
     """
     current = None
     next_event = None
     for event in events:
-        if is_all_day(event):
+        if is_all_day(event) or is_declined(event):
             continue
         start = datetime.fromisoformat(event["start"]["dateTime"])
         end_raw = event.get("end", {}).get("dateTime")
@@ -196,6 +194,10 @@ def event_to_json(
         # a consumer's coloring/iconography signal, not a filter (these stay
         # in events[] like any other event).
         "out_of_office": is_out_of_office(event),
+        # You RSVP'd "no" (see is_declined). Never current/next, but still in
+        # events[] so a consumer can show it (and its Gemini notes) after
+        # the fact — hiding it is a presentation decision, not ours.
+        "declined": is_declined(event),
         "location": event.get("location") or "",
         "conference_uri": resolved_conference_uri(event),
         "html_link": event.get("htmlLink"),

@@ -41,9 +41,9 @@ A "day" is `[day_start_hour:00, day_start_hour:00 next calendar day)`, not midni
 
 ## Declined events
 
-An event you RSVP'd "no" to is dropped in `fetch_calendar_events()` and never reaches any consumer — not the agenda, not `current`/`next`, and no Gemini note is written for it. This has to happen client-side: `events.list` has no `showDeclined`-style parameter, and the Calendar web UI's "Show declined events" setting is UI-only, so declined events come back from the API like any other.
+An event you RSVP'd "no" to stays in `events[]`, flagged `declined: true` (`AG-D9`), and its Gemini notes are written like any other event's — after the fact, a declined meeting's notes and transcript are exactly what you'd want to catch up on. It is never selected as `current` or `next` (`AG-D7`), so a consumer driving a "what's on now" display off those two fields never sees it there. Whether to show a declined event in a full agenda listing is a presentation decision left to the consumer.
 
-`is_declined()` decides it off the attendee entry the API marks `self: true` — the one representing the `primary` calendar's own owner — having `responseStatus: "declined"`. Events with no attendees at all (an appointment you created for yourself, a working-location marker) have no self entry and so are never declined. `needsAction` and `tentative` are both kept: only an explicit "no" removes an event.
+`is_declined()` decides it off the attendee entry the API marks `self: true` — the one representing the `primary` calendar's own owner — having `responseStatus: "declined"`. Events with no attendees at all (an appointment you created for yourself, a working-location marker) have no self entry and so are never declined. `needsAction` and `tentative` both count as not declined: only an explicit "no" sets the flag. This has to be computed client-side: `events.list` has no `showDeclined`-style parameter, and the Calendar web UI's "Show declined events" setting is UI-only, so declined events come back from the API like any other.
 
 ## The `events --json` contract
 
@@ -53,20 +53,21 @@ An event you RSVP'd "no" to is dropped in `fetch_calendar_events()` and never re
   "current": "<event id or null>", "next": "<event id or null>",
   "meeting_new_url": "...", "meeting_overview_url": "...",
   "events": [ { "id", "title", "start", "end", "all_day", "out_of_office",
-                "location", "conference_uri", "html_link",
+                "declined", "location", "conference_uri", "html_link",
                 "notes_path", "notes_html_path", "notes_summary_link" } ]
 }
 ```
 
-- **`AG-D1` (MUST)** `events[]` contains every event from start-of-day to end-of-day (per Day window above) other than the ones you declined (see Declined events above), ordered by start time, including all-day events (`all_day: true`) and events that have already ended. Beyond declines, this CLI does not pre-filter for presentation — a consumer that only wants remaining events filters client-side.
+- **`AG-D1` (MUST)** `events[]` contains every event from start-of-day to end-of-day (per Day window above), ordered by start time, including all-day events (`all_day: true`), events that have already ended, and events you declined (`declined: true`, see Declined events above). This CLI does not pre-filter for presentation — a consumer that only wants remaining or accepted events filters client-side.
 - **`AG-D2` (MUST)** `start`/`end` are ISO 8601 local datetimes (`datetime.isoformat()`), one string each — not a split date/time pair.
 - **`AG-D3` (MUST)** `conference_uri` (`resolved_conference_uri()`) is pre-resolved: the Meet entry point from `conferenceData` if present, else the `hangoutLink` fallback. A consumer should not re-apply that fallback itself.
 - **`AG-D4` (MUST)** No markup, no HTML escaping, no formatting of any kind in `title`/`location` — raw Calendar data only. Presentation (colors, countdowns, title rewriting) is entirely a consumer's job.
 - **`AG-D5` (MUST)** Exit 0 with `"error": "<message>"` and `"events": []` when the fetch fails — `cli.py`'s `--json` path always catches and re-emits as this shape rather than letting an exception reach a non-zero exit, so a consumer polling this on a timer never gets nothing to render an error state from. `meeting_new_url`/`meeting_overview_url` stay populated even in the error payload, since they're static constants unrelated to whether the calendar fetch itself succeeded.
 - **`AG-D6`** `title` is the raw Calendar summary; there is no `raw_title` companion field, and no `calendar` field either — this only ever queries `primary`.
-- **`AG-D7` (MUST)** `current` is the **earliest-started** event among any that overlap `now` (`select_current_and_next()`), not whichever comes last in list order — the selection loop assigns `current` only once (first match wins), relying on the Calendar API's `orderBy=startTime`. A confirmed bug in an earlier version's selection loop picked the last overlap instead of the first; this is the fixed behavior.
+- **`AG-D7` (MUST)** `current` is the **earliest-started** non-declined event among any that overlap `now`, and `next` the earliest non-declined event starting after it — declined events are skipped by both (`select_current_and_next()`), not whichever comes last in list order — the selection loop assigns `current` only once (first match wins), relying on the Calendar API's `orderBy=startTime`. A confirmed bug in an earlier version's selection loop picked the last overlap instead of the first; this is the fixed behavior.
 - `notes_path`/`notes_html_path` are this call's just-written Gemini-notes files on disk (see Meeting notes below), or `null` if the event has none. `notes_summary_link` is Google's own deep link to the notes doc's Summary tab — Google's URL, not a local file.
 - **`AG-D8`** `out_of_office` (`is_out_of_office()`) is `true` when the Calendar API's own `eventType` is `"outOfOffice"` — a property of the event's type, not a title/summary heuristic. It's a consumer coloring/iconography signal only; out-of-office events are not filtered out of `events[]`.
+- **`AG-D9`** `declined` (`is_declined()`) is `true` when you RSVP'd "no" (see Declined events above). Like `out_of_office`, it's a consumer signal, not a filter: declined events stay in `events[]`, with notes paths populated as usual.
 
 ## Meeting notes
 
