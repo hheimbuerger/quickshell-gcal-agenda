@@ -7,15 +7,32 @@ and its plain-text sibling are built on — they differ only in what they
 print, not in what they fetch or write.
 """
 
+import os
 import re
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, tzinfo
 from pathlib import Path
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from backend.docs import extract_tab_html, extract_tab_text, tab_url
 
-TIMEZONE = ZoneInfo("Europe/Berlin")
+
+def local_timezone() -> tzinfo:
+    """The system's IANA zone ($TZ, else /etc/localtime), not the fixed
+    offset `datetime.now().astimezone()` gives: a --date on the other side of
+    a DST change would otherwise get a day window shifted by an hour.
+    """
+    tz_name = os.environ.get("TZ", "").removeprefix(":")
+    if tz_name:
+        try:
+            return ZoneInfo(tz_name)
+        except (ZoneInfoNotFoundError, ValueError):
+            pass
+    with open("/etc/localtime", "rb") as f:
+        return ZoneInfo.from_file(f, key="localtime")
+
+
+TIMEZONE = local_timezone()
 MEETINGS_DIR = Path.home() / "Documents" / "meetings"
 DOC_URL_RE = re.compile(r"/d/([a-zA-Z0-9_-]+)")
 GEMINI_NOTES_TITLE = "Notes by Gemini"
